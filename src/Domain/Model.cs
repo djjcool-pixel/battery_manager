@@ -20,22 +20,53 @@ public static class Diagnosis
     {
         var s = input.OrderBy(x => x.Seconds).ToArray();
         var e = events.OrderBy(x => x.Seconds).ToArray();
-        var recoveredDrops = 0;
-        bool? last = null;
-        var away = false;
+        // Keep the strongest rolling five-minute interval within a continuous segment.
+        var drops = new Queue<double>();
+        int recoveredDrops = 0;
+        var e0 = e.FirstOrDefault();
+        bool? last = e0 is null ? null : s.LastOrDefault(x => x.Seconds < e0.Seconds)?.Ac;
+        double? away = null;
         foreach (var x in e)
         {
             if (x.Kind is "resume" or "sleep" || x.Ac is null)
-            { last = null; away = false; continue; }
-            if (x.Ac == false && last == true) away = true;
-            if (x.Ac == true && away) { recoveredDrops++; away = false; }
+            {
+                last = null;
+                away = null;
+                drops.Clear();
+                continue;
+            }
+            if (x.Kind is not ("source" or "begin")) continue;
+            if (x.Ac == false && last == true) away = x.Seconds;
+            if (x.Ac == true && away is double start)
+            {
+                drops.Enqueue(start);
+                away = null;
+                while (drops.Count > 0 && drops.Peek() < x.Seconds - 300) drops.Dequeue();
+                recoveredDrops = Math.Max(recoveredDrops, drops.Count);
+            }
             last = x.Ac;
         }
-        if (recoveredDrops >= 2) return new("观察到反复切换电源", $"记录到 {recoveredDrops} 次从外接供电切走后恢复。",
-            "如非主动拔插，先核对插座、线材和接口；单凭记录不能定位适配器故障。");
         if (s.Length == 0 || s[^1].Ac is null)
             return new("供电状态未知", "Windows 尚未提供有效状态。", "暂无足够证据诊断。");
-        var tail = s.Reverse().TakeWhile((x, i) => x.Ac == true && !x.Gap &&
+        if (recoveredDrops >= 2) return new("观察到反复切换电源", $"同一连续 5 分钟窗口内记录到 {recoveredDrops} 次供电切走后恢复。",
+            "如非主动拔插，先核对插座、线材和接口；单凭记录不能定位适配器故障。");
+        // A sub-sample outage breaks both watt and percentage evidence.
+        double boundary = double.NegativeInfinity;
+        bool? source = null;
+        foreach (var x in e)
+        {
+            if (x.Kind is "sleep" or "resume" || x.Ac != true)
+            {
+                boundary = x.Seconds;
+                source = false;
+            }
+            else if (x.Kind == "source")
+            {
+                if (source == false) boundary = x.Seconds;
+                source = true;
+            }
+        }
+        var tail = s.Reverse().TakeWhile((x, i) => x.Seconds >= boundary && x.Ac == true && !x.Gap &&
             (i == 0 || s[s.Length-i].Seconds-x.Seconds <= 20)).Reverse().ToArray();
         if (tail.Length >= 2)
         {
@@ -68,8 +99,9 @@ public sealed class ChargeReminder
     public void Reset()=>delivered=false;
     public bool Evaluate(Sample sample,int threshold)
     {
-        if(!ValidThreshold(threshold) || sample.Percent is not int percent) return false;
-        if(sample.Ac==false || percent<=threshold-3) delivered=false;
+        if(sample.Ac==false) delivered=false;
+        if(!ValidThreshold(threshold) || sample.Percent is not int percent || sample.NetW < -1) return false;
+        if(percent<=threshold-3) delivered=false;
         if(delivered || sample.Ac!=true || percent<threshold) return false;
         if(!sample.Charging && sample.NetW is not >1 && threshold!=100) return false;
         delivered=true;return true;

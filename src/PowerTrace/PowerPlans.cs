@@ -44,16 +44,20 @@ internal static class PowerPlans
         Check(current.Index%2==0 ? PowerWriteACValueIndex(IntPtr.Zero,ref scheme,ref group,ref setting,value):
             PowerWriteDCValueIndex(IntPtr.Zero,ref scheme,ref group,ref setting,value));
     }
-    internal static Value Apply(Value expected,uint value)
+    internal static Value Apply(Value expected,uint value) =>
+        ApplyChecked(expected,value,Read,Store,Active,scheme=>Check(PowerSetActiveScheme(IntPtr.Zero,ref scheme)));
+
+    internal static Value ApplyChecked(Value expected,uint value,Func<int,Value> read,
+        Action<Value,uint> store,Func<Guid> active,Action<Guid> activate)
     {
-        if(Read(expected.Index)!=expected)throw new InvalidOperationException("当前电源计划或值已改变，未写入。请重新读取。");
-        Store(expected,value);
+        if(read(expected.Index)!=expected)throw new InvalidOperationException("当前电源计划或值已改变，未写入。请重新读取。");
+        store(expected,value);
         var scheme=expected.Scheme;
         try
         {
-            if(Active()!=scheme)throw new InvalidOperationException("电源计划已切换。");
-            Check(PowerSetActiveScheme(IntPtr.Zero,ref scheme));
-            var actual=Read(expected.Index);
+            if(active()!=scheme)throw new InvalidOperationException("电源计划已切换。");
+            activate(scheme);
+            var actual=read(expected.Index);
             if(actual.Scheme!=expected.Scheme || actual.Seconds!=value)throw new InvalidOperationException("无法验证新值。");
             return actual;
         }
@@ -61,10 +65,15 @@ internal static class PowerPlans
         {
             try
             {
-                Store(expected,expected.Seconds);
-                if(Active()==scheme)Check(PowerSetActiveScheme(IntPtr.Zero,ref scheme));
+                // Never restore a stale value over an intervening user/OEM change.
+                var current = read(expected.Index);
+                if (current.Scheme != scheme || current.Seconds != value)
+                    throw new InvalidOperationException("计划或当前值已变更，停止回滚。");
+                store(expected,expected.Seconds);
+                if(active()==scheme)activate(scheme);
+                if(read(expected.Index)!=expected)throw new InvalidOperationException("恢复读回失败。");
             }
-            catch(Exception){throw new InvalidOperationException("写入后未能确认，自动撤销也失败。请到 Windows 电源设置核对。");}
+            catch(Exception reason){throw new InvalidOperationException("未能确认自动撤销，请核对 Windows 设置。"+reason.Message);}
             throw new InvalidOperationException("应用未通过验证，已尝试恢复原值。请重新读取。");
         }
     }

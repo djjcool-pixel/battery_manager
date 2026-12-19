@@ -12,13 +12,13 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using LineShape=System.Windows.Shapes.Line;
+
 using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 namespace PowerTrace;
 
-internal sealed class Dashboard : Window
+internal sealed partial class Dashboard : Window
 {
     private readonly Stopwatch clock=Stopwatch.StartNew();
     private readonly DispatcherTimer timer;
@@ -28,20 +28,28 @@ internal sealed class Dashboard : Window
     private readonly List<IntPtr> tokens=new();
     private readonly Forms.NotifyIcon tray;
     private readonly TextBlock headline, summary, advice, power, status, quality, batteryInfo, diagnostics, eventText, healthTrend, capture, compare, preview, stats;
-    private readonly Canvas chart=new(){Height=185,ClipToBounds=true};
+    private readonly TrendView chart=new(){Height=204,ClipToBounds=true};
+    private readonly List<Button> resultActions=new();
+    private readonly CheckBox logging;
+    private readonly DispatcherTimer timeout=new(){Interval=TimeSpan.FromSeconds(10)};
+    private readonly DispatcherTimer deadline=new(){Interval=TimeSpan.FromMinutes(10)};
+    private readonly DispatcherTimer maintenance=new(){Interval=TimeSpan.FromHours(1)};
+    private int generation;
+    private bool stale,unsaved;
+    private DateTime lastClean;
     private readonly TabControl tabs=new();
     private readonly Button start, stop, tag;
     private HwndSource? source;
     private bool exiting,busy,didSample,gap,persist=true,alerts;
     private bool? lastAc;
-    private double captureStart=-1,lastAlert=-1000;
+    private double captureStart=-1;
     private DateTimeOffset lastHealthRead;
     private string sessionId=Guid.NewGuid().ToString("N");
     private Record? first,last;
     private bool chargeReminderEnabled;
     private int chargeThreshold=80;
     private readonly ChargeReminder chargeReminder=new();
-    private sealed record Preferences(bool Persist=true,bool Alerts=false,bool ChargeReminderEnabled=false,int ChargeThreshold=80);
+    private sealed record Preferences(bool Persist=true,bool Alerts=false,bool ChargeReminderEnabled=false,int ChargeThreshold=80,int Retention=14,string Theme="跟随系统",bool Mute=false,bool Low=false,bool Source=false,bool Full=false,bool Quiet=false);
     private static string PreferencesPath=>Path.Combine(History.Folder,"preferences.json");
     private List<Battery> batteries=new();
     private sealed record Record(Sample[] Samples,PowerEvent[] Events,Finding Finding);
@@ -49,78 +57,136 @@ internal sealed class Dashboard : Window
 
     internal Dashboard()
     {
-        Title="PowerTrace · 电源哨兵";Width=900;Height=720;MinWidth=600;MinHeight=540;
-        try { history=new History();history.Prune(); }
+        Title="PowerTrace · 电源哨兵";Width=1080;Height=770;MinWidth=760;MinHeight=550;
+        MaxHeight=SystemParameters.WorkArea.Height;
+        WindowStartupLocation=WindowStartupLocation.CenterScreen;
+        FontFamily=new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI");FontSize=14;
+        TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+        if(!SystemParameters.HighContrast)Resources=new ResourceDictionary{Source=new Uri("/PowerTrace;component/Theme.xaml",UriKind.Relative)};
+        try { history=new History(); }
         catch (Exception) { history?.Dispose(); history=null; }
-        try { if(File.Exists(PreferencesPath) && JsonSerializer.Deserialize<Preferences>(File.ReadAllText(PreferencesPath)) is { } p){persist=p.Persist;alerts=p.Alerts;chargeReminderEnabled=p.ChargeReminderEnabled;if(ChargeReminder.ValidThreshold(p.ChargeThreshold))chargeThreshold=p.ChargeThreshold;} } catch(Exception) { }
-        Background=SystemColors.WindowBrush;Foreground=SystemColors.WindowTextBrush;
-        var shell=new DockPanel{Margin=new Thickness(22)};
-        var header=new StackPanel{Margin=new Thickness(0,0,0,16)};
-        header.Children.Add(Text("PowerTrace · 电源哨兵",27,true));
-        header.Children.Add(Text("Windows 电源与电池监测  /  本地记录 · 只读采集",13));
-        DockPanel.SetDock(header,Dock.Top);shell.Children.Add(header);
-        quality=Text(history is null ? "本地数据库不可用；仅本次运行记录。" : "本地历史已启用",12);
+        try
+        {
+            var p=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(PreferencesPath))
+                ?? throw new InvalidDataException();
+            prefs=p;
+            persist=p.Persist; alerts=p.Alerts; chargeReminderEnabled=p.ChargeReminderEnabled;
+            if(ChargeReminder.ValidThreshold(p.ChargeThreshold))chargeThreshold=p.ChargeThreshold;
+        }
+        catch(FileNotFoundException) { }
+        catch(DirectoryNotFoundException) { }
+        catch(Exception) { persist=false; unsaved=true; }
+        store=new StoreQueue(reason=>Dispatcher.BeginInvoke(new Action(()=>quality!.Text="本地记录失败 · "+reason)));
+        if(history!=null)store.Post(()=>history.Prune(Retention));
+        var accent=SystemParameters.WindowGlassColor;
+        // Darken light accents to keep the primary action readable on white.
+        double factor=Math.Min(1,105/Math.Max(1,accent.R*.2126+accent.G*.7152+accent.B*.0722));
+        Resources["Accent"]=new SolidColorBrush(Color.FromRgb((byte)(accent.R*factor),(byte)(accent.G*factor),(byte)(accent.B*factor)));
+        Background=Surface("F2F5F8",SystemColors.WindowBrush);Foreground=Surface("1A1A1A",SystemColors.WindowTextBrush);
+        var shell=new DockPanel{Margin=new Thickness(12,14,14,12)};
+        tabs.TabStripPlacement=Dock.Left;
+        quality=Text("",12);quality.Margin=new Thickness(4,10,0,0);
+        ShowStorage();
         DockPanel.SetDock(quality,Dock.Bottom);shell.Children.Add(quality);
         shell.Children.Add(tabs);Content=shell;
 
         var overview=Page("概览");
+        overview.Children.Add(Text("电源概览",15,true));
         headline=Text("正在读取供电状态…",25,true);overview.Children.Add(headline);
         summary=Text("",14);overview.Children.Add(summary);
         advice=Text("",14);overview.Children.Add(advice);
-        var cards=new UniformCards();
-        status=Text("等待数据",16,true);power=Text("等待数据",16,true);
-        var health=Text("在「健康」查看各电池与容量",16,true);
-        cards.Add("供电与电量",status);cards.Add("电池净功率",power);cards.Add("电池健康",health);
+        var cards=new UniformCards(this){Columns=3,Margin=new Thickness(0,10,0,10)};
+        status=Text("等待数据",20,true);power=Text("等待数据",20,true);
+        var health=Text("等待读取",20,true);
+        cards.Add("供电与电量",status);cards.Add("电池净功率   ·   非适配器输出",power);cards.Add("电池健康",health);
         summary.Tag=health;overview.Children.Add(cards);
         var row=new WrapPanel();row.Children.Add(ButtonFor("查看诊断",()=>tabs.SelectedIndex=1));
         row.Children.Add(ButtonFor("查看电池健康",()=>tabs.SelectedIndex=2));overview.Children.Add(row);
-        overview.Children.Add(Text("近 5 分钟 · 同一时间轴",17,true));
-        overview.Children.Add(Text("从上到下：供电状态、剩余电量、净功率（虚线为 0 W）、CPU 负载。空白表示数据缺失或休眠。",12));
-        chart.Background=SystemColors.ControlBrush;chart.SizeChanged+=(_,_)=>Draw();
-        overview.Children.Add(chart);
-        stats=Text("",12);overview.Children.Add(stats);
+        overview.Children.Add(Text("近 5 分钟    /    供电趋势",17,true));
+        overview.Children.Add(Text("悬停或使用左右方向键查看读数。净功率中线为 0 W，空白表示暂无连续数据。",12));
+        chart.Background=Surface("FFFFFF",SystemColors.ControlBrush);
+        chart.Foreground=Foreground;
+        chart.IsVisibleChanged+=(_,_)=>Draw();
+        overview.Children.Add(PanelCard(chart,6));
+        stats=Text("",12);stats.Margin=new Thickness(2,8,0,0);overview.Children.Add(stats);
 
+        overview.Children.Add(estimate);
         var diagnosis=Page("诊断");
-        capture=Text("就绪：约 3 分钟轻负载，随后约 7 分钟正常使用。",16,true);diagnosis.Children.Add(capture);
+        diagnosis.Children.Add(Text("供电诊断",26,true));
+        var diagnosisRoot=diagnosis;
+        diagnosis=Section(diagnosisRoot,"记录会话");
+        SetupCapture(diagnosis);
+        capture=Text("就绪 · 被动记录，前 3 分钟作为轻负载基线",16,true);diagnosis.Children.Add(capture);
         diagnosis.Children.Add(Text("不会自动加压或要求重新插拔。若有焦味、冒烟或外壳变形，停止使用适配器。",13));
         var actions=new WrapPanel();
-        start=ButtonFor("开始 10 分钟记录",Begin);stop=ButtonFor("结束记录",()=>Finish());tag=ButtonFor("标记负载变化",()=>RecordEvent("用户标记",lastAc));
+        start=ButtonFor("开始记录",Begin);stop=ButtonFor("结束记录",()=>Finish());tag=ButtonFor("标记负载变化",()=>RecordEvent("用户标记",lastAc));
         stop.IsEnabled=tag.IsEnabled=false;
         actions.Children.Add(start);actions.Children.Add(stop);actions.Children.Add(tag);
-        actions.Children.Add(ButtonFor("保存为对照 A",()=>{if(last is not null){first=last;UpdateCompare();}}));
-        actions.Children.Add(ButtonFor("预览导出内容",Preview));diagnosis.Children.Add(actions);
+        Button Result(string title,Action action)
+        {
+            var b=ButtonFor(title,action);
+            b.IsEnabled=false;
+            resultActions.Add(b);
+            return b;
+        }
+        diagnosis.Children.Add(actions);
         diagnostics=Text("",14);diagnosis.Children.Add(diagnostics);
+        diagnosis=Section(diagnosisRoot,"对照与报告");
+        diagnosis.Children.Add(Text("完成记录后可保存对照 A。对照仅在本次运行中有效。",13));
+        var reports=new WrapPanel();
+        reports.Children.Add(Result("保存为对照 A",()=>{if(last is not null){first=last;UpdateCompare();}}));
+        reports.Children.Add(Result("预览 Markdown 摘要",Preview));diagnosis.Children.Add(reports);
         compare=Text("",13);diagnosis.Children.Add(compare);
         preview=Text("",12);diagnosis.Children.Add(preview);
         var exports=new WrapPanel();
-        foreach(var kind in new[]{"CSV","JSON","Markdown"}) exports.Children.Add(ButtonFor("导出 "+kind,()=>Export(kind)));
+        foreach(var kind in new[]{"CSV","JSON","Markdown"}) exports.Children.Add(Result("导出 "+kind,()=>Export(kind)));
         diagnosis.Children.Add(exports);
-        diagnosis.Children.Add(Text("最近事件",17,true));
+        diagnosis=Section(diagnosisRoot,"最近事件");
         eventText=Text("暂无事件",13);diagnosis.Children.Add(eventText);
 
         var healthPage=Page("健康");
-        batteryInfo=Text("等待电池信息",16);healthPage.Children.Add(batteryInfo);
+        healthPage.Children.Add(Text("电池健康",26,true));
+        batteryInfo=Text("等待电池信息",20,true);
+        healthPage.Children.Add(new Border{Child=batteryInfo,CornerRadius=new CornerRadius(12),Background=Surface("E7F2FC",SystemColors.ControlBrush),Padding=new Thickness(20),Margin=new Thickness(0,8,0,18)});
         healthPage.Children.Add(Text("健康度是满充容量 ÷ 设计容量，不是当前剩余电量。Windows 未上报的数值不会填 0。",13));
-        healthPage.Children.Add(Text("近期容量快照",17,true));
-        healthTrend=Text("正在读取本地记录…",13);healthPage.Children.Add(healthTrend);
+        var details=Section(healthPage,"电池详情");
+        details.Children.Add(detail);
+        var daily=Section(healthPage,"充放电统计 · 最近 30 个有记录的 UTC 日");
+        daily.Children.Add(dayText);
+        healthPage=Section(healthPage,"容量趋势 · UTC");
+        healthPage.Children.Add(healthGraph);
+        healthPage.Children.Add(Text("每日首次有效读数 · 按电池位置分组，换电池后请分开解读。",13));
+        healthTrend=Text("正在读取本地记录…",15);healthPage.Children.Add(healthTrend);
 
+        BuildArchive();
+        BuildSupply();
         var settings=Page("设置");
-        settings.Children.Add(Text("Windows 电源管理",19,true));
+        settings.Children.Add(Text("设置",26,true));
+        var settingsRoot=settings;
+        settings=Section(settingsRoot,"Windows 电源管理");
         settings.Children.Add(Text("可预览当前计划的熄屏和睡眠超时。只有确认后才写入；充电上限不通过此处设置。",13));
         settings.Children.Add(ButtonFor("打开 Windows 电源和电池设置",()=>Open("ms-settings:powersleep")));
         settings.Children.Add(ButtonFor("打开传统电源选项",()=>Open("control.exe","/name Microsoft.PowerOptions")));
         AddPowerTimeouts(settings);
-        var logging=new CheckBox{Content="保存本地历史（原始数据保留 14 天）",IsChecked=persist,Margin=new Thickness(0,16,0,8)};
+        settings=Section(settingsRoot,"历史记录与通知");
+        logging=new CheckBox{Content="保存本地历史（期限可选，健康与日汇总 180 天；诊断期间锁定）",IsChecked=persist,IsEnabled=history!=null,Margin=new Thickness(0,16,0,8)};
         logging.Checked+=(_,_)=>{persist=true;SavePreferences();};logging.Unchecked+=(_,_)=>{persist=false;SavePreferences();};settings.Children.Add(logging);
         var notify=new CheckBox{Content="异常提醒（默认关闭）",IsChecked=alerts,Margin=new Thickness(0,0,0,8)};
         notify.Checked+=(_,_)=>{alerts=true;SavePreferences();};notify.Unchecked+=(_,_)=>{alerts=false;SavePreferences();};settings.Children.Add(notify);
-        settings.Children.Add(ButtonFor("清除本地历史",()=>{
+        var clearHistory=ButtonFor("清除本地历史",()=>{
             if(captureStart>=0){MessageBox.Show("请先结束诊断。");return;}
             if(MessageBox.Show("清除保存的历史和诊断数据？此操作不能撤销。","清除记录",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-            try{history?.Clear();samples.Clear();events.Clear();first=last=null;preview.Text="";UpdateCompare();Draw();ShowHealthHistory();}
+            try
+            {
+                if(history!=null)store.Post(history.Clear); ResetArchive();generation++; samples.Clear(); events.Clear(); first=last=null;
+                didSample=false; preview.Text=diagnostics.Text=compare.Text="";
+                eventText.Text="暂无事件"; capture.Text="就绪 · 可开始新记录";
+                foreach(var b in resultActions)b.IsEnabled=false;
+                chart.Clear(); ShowHealthHistory();
+            }
             catch(Exception){quality.Text="清除本地历史失败。";}
-        }));
-        settings.Children.Add(Text("电池充电阈值",19,true));
+        });
+        settings=Section(settingsRoot,"充电提醒");
         settings.Children.Add(Text("硬件限充：仅厂商应用、BIOS 或 Windows 智能充电能让设备实际停充。PowerTrace 不会在未验证的机型上写入硬件设置。",13));
         settings.Children.Add(ButtonFor("查看 Windows 智能充电与厂商入口说明",()=>Open("https://support.microsoft.com/en-us/windows/experience/power-battery/use-smart-charging-in-windows")));
         var reminder=new CheckBox{Content="到达设定电量时提醒（不会停止充电）",IsChecked=chargeReminderEnabled,Margin=new Thickness(0,8,0,8)};
@@ -135,40 +201,72 @@ internal sealed class Dashboard : Window
         thresholdRow.Children.Add(ButtonFor("保存提醒阈值",()=>{
             if(!int.TryParse(thresholdBox.Text,out var v) || !ChargeReminder.ValidThreshold(v))
             {thresholdState.Text="请输入 50 到 100 之间的整数。";return;}
-            chargeThreshold=v;chargeReminder.Reset();SavePreferences();thresholdState.Text="当前提醒阈值 "+v+"%；仅提醒，不停充。";
+            chargeThreshold=v;chargeReminder.Reset();SavePreferences();thresholdState.Text="当前提醒阈值 "+v+"% · "+(unsaved?"仅本次有效":"仅提醒，不停充");
         }));
         settings.Children.Add(thresholdRow);settings.Children.Add(thresholdState);
         settings.Children.Add(Text("适配器额定值、USB-C 协商上限和实测输出不等于电池净功率。此版本不会猜测这些数据。",13));
         settings.Children.Add(Text("关闭窗口会留在托盘；使用托盘的「退出」停止记录。",13));
 
+        settings=Section(settingsRoot,"数据管理");
+        SetupPrivacy(settingsRoot,settings);
+        settings.Children.Add(clearHistory);
+        past.Background=Surface("FFFFFF",SystemColors.ControlBrush);
+        past.Foreground=Foreground;
         tray=new Forms.NotifyIcon{Icon=System.Drawing.SystemIcons.Information,Visible=true,Text="PowerTrace · 电源哨兵"};
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 PowerTrace",null,(_,_)=>Dispatcher.Invoke(Restore));
+        SetupTray(menu);
         menu.Items.Add("退出",null,(_,_)=>Dispatcher.Invoke(()=>{exiting=true;Close();}));
         tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(Restore);
         timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
         timer.Tick+=async (_,_)=>await SampleNow();
         IsVisibleChanged+=(_,_)=>ChangeInterval();
+        StateChanged+=(_,_)=>ChangeInterval();
+        timeout.Tick+=(_,_)=>{timeout.Stop();MarkStale();};
+        deadline.Tick+=(_,_)=>Finish();
+        lastClean=DateTime.UtcNow.Date;
+        maintenance.Tick+=(_,_)=>PruneDue();
+        maintenance.Start();
         SourceInitialized+=(_,_)=>Listen();
         Closing+=OnClose;
-        Closed+=(_,_)=>{timer.Stop();tray.Dispose();history?.Dispose();foreach(var t in tokens)WindowsPower.UnregisterPowerSettingNotification(t);source?.RemoveHook(Messages);};
-        Loaded+=async (_,_)=>{ShowHealthHistory();await SampleNow();timer.Start();};
+        Closed+=(_,_)=>{timer.Stop();deadline.Stop();maintenance.Stop();timeout.Stop();tray.Dispose();trayImage?.Dispose();store.Dispose();history?.Dispose();foreach(var t in tokens)WindowsPower.UnregisterPowerSettingNotification(t);source?.RemoveHook(Messages);};
+        Loaded+=async (_,_)=>{ApplyAppearance();ShowHealthHistory();await SampleNow();timer.Start();};
     }
 
-    private sealed class UniformCards : System.Windows.Controls.Primitives.UniformGrid
+    private Border PanelCard(UIElement child,int pad=16)=>new()
     {
-        internal UniformCards(){Columns=3;Margin=new Thickness(0,10,0,10);}
+        Child=child,CornerRadius=new CornerRadius(8),Padding=new Thickness(pad),
+        Background=Surface("FFFFFF",SystemColors.WindowBrush),
+        BorderBrush=Surface("E5E5E5",SystemColors.WindowFrameBrush),BorderThickness=new Thickness(1),
+        Margin=new Thickness(0,0,0,8)
+    };
+    private StackPanel Section(StackPanel root,string title)
+    {
+        var panel=new StackPanel();
+        panel.Children.Add(Text(title,16,true));root.Children.Add(PanelCard(panel));
+        return panel;
+    }
+
+
+    private sealed class UniformCards(Dashboard owner) : System.Windows.Controls.Primitives.UniformGrid
+    {
+
         internal void Add(string label,TextBlock value)
         {
-            var panel=new StackPanel{Margin=new Thickness(12,8,12,8)};
+            var panel=new StackPanel{Margin=new Thickness(14,14,12,10)};
+            var icon=Text(Children.Count switch{0=>"\uEBA4",1=>"\uE945",_=>"\uEB51"},18);
+            icon.FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+            if(!SystemParameters.HighContrast)icon.SetResourceReference(ForegroundProperty,"Accent");
+            panel.Children.Add(icon);
             panel.Children.Add(Text(label,12));panel.Children.Add(value);
-            Children.Add(new Border{Background=SystemColors.ControlBrush,Margin=new Thickness(0,0,6,0),CornerRadius=new CornerRadius(8),Child=panel});
+            Children.Add(new Border{Background=owner.Surface("FFFFFF",SystemColors.ControlBrush),BorderBrush=owner.Surface("E4E4E4",SystemColors.WindowFrameBrush),BorderThickness=new Thickness(1),Margin=new Thickness(0,0,6,0),CornerRadius=new CornerRadius(8),Child=panel});
         }
     }
     private StackPanel Page(string name)
     {
-        var p=new StackPanel{Margin=new Thickness(18)};
-        tabs.Items.Add(new TabItem{Header=name,Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}});
+        var p=new StackPanel{Margin=new Thickness(22)};
+        System.Windows.Documents.TextElement.SetForeground(p,Foreground);
+        tabs.Items.Add(new TabItem{Header=name,Tag=name switch{"概览"=>"\uE80F","诊断"=>"\uE9D9","健康"=>"\uEB51","历史"=>"\uE81C","供电分析"=>"\uE945","通知"=>"\uEA8F",_=>"\uE713"},Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}});
         return p;
     }
     private static TextBlock Text(string value,double size,bool strong=false)=>new(){Text=value,FontSize=size,
@@ -176,6 +274,7 @@ internal sealed class Dashboard : Window
     private static Button ButtonFor(string name,Action click)
     {
         var b=new Button{Content=name,Padding=new Thickness(10,5,10,5),Margin=new Thickness(0,0,8,8),HorizontalAlignment=HorizontalAlignment.Left};
+        b.Tag=name switch{"查看诊断" or "开始记录"=>"primary","清除本地历史" or "结束记录"=>"danger",_=>""};
         b.Click+=(_,_)=>click();return b;
     }
     private void AddPowerTimeouts(StackPanel panel)
@@ -213,23 +312,62 @@ internal sealed class Dashboard : Window
             try{var restored=PowerPlans.Apply(applied,previous.Seconds);note.Text="已撤销："+restored.Label+" "+restored.Display;applied=previous=null;read=null;}
             catch(Exception ex){note.Text="未确认撤销成功："+ex.Message;}
         }));
-        mode.SelectionChanged+=(_,_)=>{read=null;note.Text="请读取所选项的当前值。";};
+        mode.SelectionChanged+=(_,_)=>{read=null;input.Clear();note.Text="请读取所选项的当前值。";};
         panel.Children.Add(row);panel.Children.Add(note);
+    }
+    private void ShowStorage()
+    {
+        quality.Text=(unsaved?"偏好读取或保存失败 · 当前偏好仅本次有效   |   ":"")+
+            (history is null?"本地数据库不可用 · 仅本次记录":persist?"本地历史已启用":"已暂停写入本地历史");
     }
     private void SavePreferences()
     {
-        try{Directory.CreateDirectory(History.Folder);File.WriteAllText(PreferencesPath,JsonSerializer.Serialize(new Preferences(persist,alerts,chargeReminderEnabled,chargeThreshold)));}
-        catch(Exception){quality.Text="无法保存偏好；设置仅在本次运行有效。";}
-        if(history is not null)quality.Text=persist?"本地历史已启用":"已暂停写入本地历史";
+        try
+        {
+            Directory.CreateDirectory(History.Folder);
+            var tmp=PreferencesPath+".tmp";
+            File.WriteAllText(tmp,JsonSerializer.Serialize(prefs with {Persist=persist,Alerts=alerts,ChargeReminderEnabled=chargeReminderEnabled,ChargeThreshold=chargeThreshold}));
+            File.Move(tmp,PreferencesPath,true);
+            unsaved=false;
+        }
+        catch(Exception){unsaved=true;}
+        ShowStorage();
+    }
+    private void PruneDue()
+    {
+        if(lastClean==DateTime.UtcNow.Date)return;
+        try { if(history!=null){var days=Retention;store.Post(()=>history.Prune(days));} lastClean=DateTime.UtcNow.Date; ShowHealthHistory(); }
+        catch(Exception){ quality.Text="历史清理失败，下次将重试。"; }
+    }
+    private void MarkStale()
+    {
+        stale=true; generation++; gap=true;
+        headline.Text="数据已过期"; summary.Text="未能及时取得 Windows 数据";
+        advice.Text="正在等待设备响应，暂不判断供电方向。";
+        status.Text=power.Text=batteryInfo.Text=((TextBlock)summary.Tag).Text="等待读取";
+        stats.Text="采集超时或失败"; tray.Text="PowerTrace · 数据已过期";
+        if(captureStart>=0)diagnostics.Text=summary.Text;
+        detail.Text=estimate.Text=supply.Text="等待读取";
+        chart.Clear();
     }
     private void Open(string target,string? args=null)
     {
         try{Process.Start(new ProcessStartInfo(target,args??""){UseShellExecute=true});}
         catch(Exception){quality.Text="无法打开 Windows 设置。";}
     }
-    private void Restore(){Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();}
-    private void OnClose(object? sender,CancelEventArgs e){if(exiting)return;e.Cancel=true;Hide();}
-    private void ChangeInterval()=>timer.Interval=TimeSpan.FromSeconds(captureStart>=0?2:IsVisible?5:15);
+    private void Restore(){Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();if(tabs.SelectedItem==historyTab)LoadArchive();}
+    private void OnClose(object? sender,CancelEventArgs e)
+    {
+        if(exiting){if(captureStart>=0)Finish(true);return;}
+        e.Cancel=true;Hide();
+    }
+    private bool ForegroundMode=>IsVisible && WindowState!=WindowState.Minimized;
+    private void ChangeInterval()
+    {
+        Adapt();
+        if(!ForegroundMode)ReleaseRange();
+        Draw();
+    }
 
     private void Listen()
     {
@@ -240,54 +378,77 @@ internal sealed class Dashboard : Window
     }
     private IntPtr Messages(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled)
     {
+        if(msg==0x219)gap=true;
+        if(msg==0x1a&&prefs.Theme=="跟随系统")Dispatcher.InvokeAsync(ApplyAppearance);
         if(msg!=0x218)return IntPtr.Zero;
         if(w.ToInt64()==0x8013 && l!=IntPtr.Zero && Marshal.PtrToStructure<Guid>(l)==sourceGuid && Marshal.ReadInt32(l,16)>=4)
         {
             var v=Marshal.ReadInt32(l,20);bool? ac=v switch{0=>true,1=>false,_=>null};
-            TrackSource(ac);
+            generation++;
+            burstUntil=clock.Elapsed.TotalSeconds+30;TrackSource(ac);
+            status.Text=Source(ac)+" · 正在更新";
+            power.Text="等待采样";headline.Text="正在核对供电状态";summary.Text=advice.Text="";
+            tray.Text="PowerTrace · "+Source(ac);
+            Dispatcher.InvokeAsync(async ()=>await SampleNow());
         }
         else if(w.ToInt64() is 4 or 7 or 18)
         {
-            gap=true;RecordEvent(w.ToInt64()==4?"sleep":"resume",null);
-            if(w.ToInt64()!=4) _=SampleNow();
+            generation++; gap=true;RecordEvent(w.ToInt64()==4?"sleep":"resume",null);
+            if(w.ToInt64()!=4){PruneDue();_=SampleNow();}
         }
         return IntPtr.Zero;
     }
     private void TrackSource(bool? ac)
     {
-        if(!didSample || ac!=lastAc){RecordEvent("source",ac);lastAc=ac;}
+        if(!didSample || ac!=lastAc)
+        {
+            if(didSample){burstUntil=clock.Elapsed.TotalSeconds+30;Notify("电源切换",Source(ac),prefs.Source,5);}
+            RecordEvent("source",ac);lastAc=ac;
+        }
         didSample=true;
     }
     private void RecordEvent(string kind,bool? ac)
     {
         if(events.Count>0 && events[^1].Kind==kind && events[^1].Ac==ac && clock.Elapsed.TotalSeconds-events[^1].Seconds<.15)return;
         var x=new PowerEvent(DateTimeOffset.UtcNow,clock.Elapsed.TotalSeconds,ac,kind);
-        events.Add(x);events.RemoveAll(e=>e.Seconds<x.Seconds-7200);Write(()=>history?.Save(x,sessionId));
+        events.Add(x);events.RemoveAll(e=>e.Seconds<x.Seconds-7200 && (captureStart<0||e.Seconds<captureStart));var id=sessionId;Write(()=>history?.Save(x,id));
+        eventText.Text=string.Join("\n",events.TakeLast(14).Reverse().Select(e=>$"{e.Time.LocalDateTime:HH:mm:ss}  {EventName(e)}"));
     }
     private void Write(Action save)
     {
-        if(!persist)return;
-        try{save();}
+        if(!persist||history==null)return;
+        try{store.Post(save);}
         catch(Exception){quality.Text="保存本地记录失败；实时监测仍可继续。";}
     }
     private async Task SampleNow()
     {
         if(busy || exiting)return;busy=true;
         var t=clock.Elapsed.TotalSeconds;var g=gap;gap=false;
+        var epoch=generation;
+        timeout.Start();
         try
         {
             var r=await Task.Run(()=>WindowsPower.Read(t,g));if(exiting)return;
+            if(epoch!=generation){gap=true;return;}
+            stale=false;
             var x=r.Sample;batteries=r.Batteries;TrackSource(x.Ac);
-            samples.Add(x);samples.RemoveAll(a=>a.Seconds<t-7200);
-            Write(()=>history?.Save(x,sessionId));
-            if(x.Time-lastHealthRead>TimeSpan.FromMinutes(2))
+            samples.Add(x);samples.RemoveAll(a=>a.Seconds<t-7200 && (captureStart<0||a.Seconds<captureStart));
+            var id=sessionId;
+            var previous=samples.Count>1?samples[^2]:null;
+            var consecutive=previous!=null&&!events.Any(e=>e.Seconds>=previous.Seconds && e.Kind is "source" or "resume" or "sleep");
+            Write(()=>{history!.Save(x,id);if(consecutive)history.Accumulate(previous!,x);});
+            if(x.Time-lastHealthRead>TimeSpan.FromMinutes(ForegroundMode?2:15))
             {
-                lastHealthRead=x.Time;Write(()=>history?.SaveHealth(batteries));ShowHealthHistory();
+                var snapshot=batteries;lastHealthRead=x.Time;Write(()=>history?.SaveHealth(snapshot));if(ForegroundMode)ShowHealthHistory();
             }
             Refresh();
         }
-        catch(Exception){quality.Text="读取 Windows 数据失败，等待下次采样。";}
-        finally{busy=false;}
+        catch(Exception){if(!exiting)MarkStale();}
+        finally
+        {
+            timeout.Stop(); busy=false;
+            if(!exiting && epoch!=generation && !stale)_=Dispatcher.InvokeAsync(async ()=>await SampleNow());
+        }
     }
 
     private void Refresh()
@@ -297,58 +458,56 @@ internal sealed class Dashboard : Window
         headline.Text=finding.Title;summary.Text=finding.Evidence;advice.Text=finding.Next;
         status.Text=Source(x.Ac)+" · "+(x.Percent is int p?p+"%":"电量未上报");
         power.Text=x.NetW is double w?$"{w:+0.0;-0.0;0.0} W · {(w>1?"充电":w<-1?"放电":"近零")}":"设备未提供瓦数";
-        ((TextBlock)summary.Tag).Text=batteries.Count==1 && batteries[0].Health is double hh?$"{hh:0}% · 电池估计":
+        ((TextBlock)summary.Tag).Text=batteries.Count==1 && batteries[0].Health is double hh?$"{hh:0.0}% · 电池估计":
             batteries.Count>1 ? $"{batteries.Count} 块 · 分别查看" : "容量信息未上报";
-        tray.Text="PowerTrace · "+Source(x.Ac)+" · "+(x.Percent is int pct?pct+"%":"电量未知");
+        tray.Text="PowerTrace · "+status.Text+" · "+power.Text;
         batteryInfo.Text=batteries.Count==0?"Windows 未提供详细电池数据。":
             string.Join("\n\n",batteries.Select(b=>$"电池 {b.Slot}    健康估计 {(b.Health is double h?$"{h:0.0}%":"未上报")}\n"+
                 $"满充 {Wh(b.FullWh)} / 设计 {Wh(b.DesignWh)}  ·  循环 {(b.Cycles?.ToString()??"未上报")}"));
-        eventText.Text=string.Join("\n",events.TakeLast(14).Reverse().Select(e=>$"{e.Time.LocalDateTime:HH:mm:ss}  {EventName(e)}"));
         stats.Text=$"最近采样 {x.Time.LocalDateTime:HH:mm:ss}  ·  "+(x.Cpu is double c?$"CPU {c:0}%":"CPU 未上报");
         AutomationProperties.SetName(chart,$"供电趋势。{status.Text}，{power.Text}。{stats.Text}");
         if(captureStart>=0)
         {
             var elapsed=TimeSpan.FromSeconds(Math.Max(0,clock.Elapsed.TotalSeconds-captureStart));
-            capture.Text=$"已记录 {elapsed:mm\\:ss} / 10:00 · {(elapsed.TotalMinutes<3?"轻负载基线":"正常使用或复现")}";
-            diagnostics.Text=finding.Evidence;if(elapsed.TotalMinutes>=10)Finish();
+            capture.Text=$"已记录 {elapsed:mm\\:ss} / {deadline.Interval.TotalMinutes:0} 分钟 · {(elapsed.TotalMinutes<3?"轻负载基线":"正常使用或复现")}";
+            diagnostics.Text=Diagnosis.Evaluate(samples.Where(a=>a.Seconds>=captureStart),events.Where(a=>a.Seconds>=captureStart)).Evidence;
+            if(elapsed>=deadline.Interval)Finish();
         }
-        if(chargeReminderEnabled && chargeReminder.Evaluate(x,chargeThreshold))
-            tray.ShowBalloonTip(4000,"PowerTrace",$"电量已达 {x.Percent}%（提醒阈值 {chargeThreshold}%）。这不是硬件限充。",Forms.ToolTipIcon.Info);
-        if(alerts && (finding.Title=="接电时持续净放电" || finding.Title=="观察到反复切换电源") && x.Seconds-lastAlert>=900)
-        { lastAlert=x.Seconds;tray.ShowBalloonTip(4000,"PowerTrace",finding.Title,Forms.ToolTipIcon.Warning); }
+        UpdateInsights(x,finding);
         Draw();
     }
     private static string Wh(double? n)=>n is double v?$"{v:0.0} Wh":"未上报";
     private static string Source(bool? ac)=>ac switch {true=>"外接电源",false=>"电池供电",_=>"供电未知"};
     private static string EventName(PowerEvent e)=>e.Kind switch{"source"=>Source(e.Ac),"sleep"=>"进入睡眠","resume"=>"唤醒","begin"=>"开始诊断","end"=>"结束诊断",_=>e.Kind};
-    private void ShowHealthHistory()
-    {
-        try
-        {
-            var h=history?.ReadHealth();
-            healthTrend.Text=h is {Count:>0}?string.Join("\n",h.Take(20).Select(y=>$"{y.Day} UTC  ·  电池位置 {y.Slot}  ·  {y.Full:0.0} / {y.Design:0.0} Wh")):
-                "暂无本地容量快照。按设备位置展示；更换电池后不要把两块电池当同一条衰减记录。";
-        }catch(Exception){healthTrend.Text="无法读取本地容量记录。";}
-    }
-
     private void Begin()
     {
+        if(captureStart>=0 || !CaptureOptions())return;
+        generation++;deadline.Start();logging.IsEnabled=false;
+        foreach(var b in resultActions)b.IsEnabled=false;
+        preview.Text=compare.Text="";last=null;
         sessionId=Guid.NewGuid().ToString("N");captureStart=clock.Elapsed.TotalSeconds;
-        var t=DateTimeOffset.UtcNow;Write(()=>history?.Begin(sessionId,t));RecordEvent("begin",lastAc);
+        var t=DateTimeOffset.UtcNow;var id=sessionId;var label=currentLabel;var rating=currentRating;
+        Write(()=>{history!.Begin(id,t);history.Profile(id,label,rating);});RecordEvent("begin",lastAc);
         capture.Text="记录已开始 · 前 3 分钟保持正常轻负载";diagnostics.Text="";
         start.IsEnabled=false;stop.IsEnabled=tag.IsEnabled=true;ChangeInterval();_=SampleNow();
     }
-    private void Finish()
+    private void Finish(bool interrupted=false)
     {
         if(captureStart<0)return;
+        generation++;deadline.Stop();logging.IsEnabled=history!=null;
         RecordEvent("end",lastAc);
         var s=samples.Where(x=>x.Seconds>=captureStart).ToArray();
         var e=events.Where(x=>x.Seconds>=captureStart).ToArray();
         var f=Diagnosis.Evaluate(s,e);
-        last=new(s,e,f);var t=DateTimeOffset.UtcNow;Write(()=>history?.End(sessionId,t,f.Title));
+        if(stale||interrupted)f=new Finding(interrupted?"诊断中断":"数据已过期","本次记录不完整。","请重新采样。");
+        last=new(s,e,f);var t=DateTimeOffset.UtcNow;var id=sessionId;Write(()=>history?.End(id,t,f.Title));captureOptions.IsEnabled=true;
+        preview.Text="";
+        foreach(var b in resultActions)b.IsEnabled=true;
         sessionId=Guid.NewGuid().ToString("N");captureStart=-1;
         capture.Text="记录已结束 · 可保存为对照或导出";
-        diagnostics.Text=$"{f.Title}\n{f.Evidence}\n{f.Next}";
+        diagnostics.Text=$"{f.Title}　·　{Recap(last)}\n{f.Evidence}\n{f.Next}"+
+            (s.Length<2||s[^1].Seconds-s[0].Seconds<120?"\n不足 120 秒，无法判定持续净放电。":"");
+        diagnostics.Text+="\n"+Insights.Evidence(s,e);
         start.IsEnabled=true;stop.IsEnabled=tag.IsEnabled=false;ChangeInterval();UpdateCompare();
     }
     private static string Recap(Record r)
@@ -365,37 +524,15 @@ internal sealed class Dashboard : Window
     private static string Markdown(Record r)=>$"# PowerTrace 诊断摘要\n\n{r.Finding.Title}\n\n{r.Finding.Evidence}\n\n{r.Finding.Next}\n\n{Recap(r)}";
     private void Export(string kind)
     {
-        if(last is null){Preview();return;}
-        var ext=kind switch{"JSON"=>"json","CSV"=>"csv",_=>"md"};
-        var picker=new Microsoft.Win32.SaveFileDialog{FileName="powertrace-diagnostic",DefaultExt="."+ext,Filter=$"{kind} (*.{ext})|*.{ext}"};
-        if(picker.ShowDialog(this)!=true)return;
-        try
-        {
-            var output=kind switch{"CSV"=>History.Csv(last.Samples),"JSON"=>JsonSerializer.Serialize(last,new JsonSerializerOptions{WriteIndented=true}),_=>Markdown(last)};
-            File.WriteAllText(picker.FileName,output,new System.Text.UTF8Encoding(true));preview.Text="已导出 "+kind+"。";
-        }catch(Exception){preview.Text="导出失败：请检查目标位置和权限。";}
+        if(last!=null && captureStart<0)PreviewFile(kind,last);
     }
     private void Draw()
     {
-        chart.Children.Clear();var width=chart.ActualWidth;if(width<10 || samples.Count<2)return;
-        var end=samples[^1].Seconds;var startSec=end-300;
-        var list=samples.Where(x=>x.Seconds>=startSec).ToArray();
-        var scale=Math.Max(5,list.Max(x=>Math.Abs(x.NetW??0)));
-        void Line(double x1,double x2,double y1,double y2,Brush color,double thick=1,bool dashed=false)
+        if(!ForegroundMode || !chart.IsVisible || stale || samples.Count<2)
         {
-            var line=new LineShape{X1=x1,X2=x2,Y1=y1,Y2=y2,Stroke=color,StrokeThickness=thick};
-            if(dashed)line.StrokeDashArray=new DoubleCollection{3,3};chart.Children.Add(line);
+            chart.Clear();
+            return;
         }
-        foreach(var y in new[]{25d,79d,126d,180d})Line(0,width,y,y,SystemColors.ControlDarkBrush);
-        Line(0,width,102,102,SystemColors.ControlDarkBrush,1,true);
-        for(var i=1;i<list.Length;i++)
-        {
-            var a=list[i-1];var b=list[i];if(b.Gap || b.Seconds-a.Seconds>20)continue;
-            var x1=(a.Seconds-startSec)/300*width;var x2=(b.Seconds-startSec)/300*width;
-            if(a.Ac is bool ac)Line(x1,x2,ac?9:18,ac?9:18,SystemColors.WindowTextBrush,2);
-            if(a.Percent is int ap && b.Percent is int bp)Line(x1,x2,76-ap*.46,76-bp*.46,SystemColors.HotTrackBrush,2);
-            if(a.NetW is double aw && b.NetW is double bw)Line(x1,x2,102-aw/scale*19,102-bw/scale*19,SystemColors.WindowTextBrush,2);
-            if(a.Cpu is double al && b.Cpu is double bl)Line(x1,x2,176-al*.45,176-bl*.45,SystemColors.HotTrackBrush,2);
-        }
+        chart.Update(samples,events);
     }
 }

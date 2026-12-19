@@ -29,6 +29,18 @@ internal static class WindowsPower
     internal static extern IntPtr RegisterPowerSettingNotification(IntPtr hwnd, ref Guid setting, uint flags);
     [DllImport("user32.dll")] internal static extern bool UnregisterPowerSettingNotification(IntPtr handle);
 
+    private static readonly Dictionary<string,(uint Tag,long When,byte[] Info)> metadata=new();
+    private static byte[]? StaticInfo(SafeFileHandle handle,string path,byte[] tag)
+    {
+        uint id=BitConverter.ToUInt32(tag);
+        long now=Environment.TickCount64;
+        if(metadata.TryGetValue(path,out var cached)&&cached.Tag==id&&now-cached.When<120000)
+            return cached.Info;
+        var info=Query(handle,0x294044,Input(tag,12),36);
+        if(metadata.Count>=16)metadata.Clear();
+        if(info!=null)metadata[path]=(id,now,info);
+        return info;
+    }
     private static List<Battery> ReadBatteries()
     {
         var items = new List<Battery>();
@@ -54,7 +66,7 @@ internal static class WindowsPower
                     if (h.IsInvalid) continue;
                     var tag=Query(h,0x294040,new byte[4],4);
                     if (tag is null || BitConverter.ToUInt32(tag)==0) continue;
-                    var info=Query(h,0x294044,Input(tag,12),36);
+                    var info=StaticInfo(h,path,tag);
                     var status=Query(h,0x29404c,Input(tag,20),16);
                     if (info is null) { items.Add(new((int)i+1,null,null,null,null,null,null)); continue; }
                     var capabilities=BitConverter.ToUInt32(info,0);
@@ -104,6 +116,7 @@ internal static class WindowsPower
     }
     internal static (Sample Sample,List<Battery> Batteries) Read(double seconds,bool gap)
     {
+        if(gap)metadata.Clear();
         var items=ReadBatteries();
         bool? ac=null;int? percent=null;bool charging=false;
         if(GetSystemPowerStatus(out var n))
