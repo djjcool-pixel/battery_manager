@@ -24,6 +24,6 @@ The portable output is a directory, not a single executable: keep all files toge
 
 ## Preview boundaries
 
-- Reads battery telemetry through documented Windows interfaces, uses SQLite for local records, and links to supported Windows settings. It does not write power policy, control charge ceilings or measure wall/adapter output.
+- Reads battery telemetry through documented Windows interfaces, uses SQLite for local records, and links to Windows settings. Monitoring is read-only. The optional timeout panel writes only an explicitly confirmed display/sleep timeout on the current plan, with verification and one in-session undo; physical Windows write/undo validation is required. It does not control charge ceilings or measure wall/adapter output.
 - In-session A/B is in memory, not a permanent historical comparison browser. Persisted capacity snapshots use Windows enumeration slot, not a persistent battery identity; displayed snapshots are intentionally not treated as a single pack aging curve.
 - Charging reminders accept 50–100% and are persisted. The notification is not a hardware stop; real limits must be configured in a supported OEM or BIOS interface. No OEM API, signed installer, adapter instruments, GPU telemetry, or security-setting changes. Device support, real power overhead, and accessibility still require physical Windows validation.

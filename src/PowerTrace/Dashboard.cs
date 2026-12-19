@@ -106,9 +106,10 @@ internal sealed class Dashboard : Window
 
         var settings=Page("设置");
         settings.Children.Add(Text("Windows 电源管理",19,true));
-        settings.Children.Add(Text("熄屏、睡眠和电源模式由 Windows 设置管理。软件不自动更改配置或限制充电。",13));
+        settings.Children.Add(Text("可预览当前计划的熄屏和睡眠超时。只有确认后才写入；充电上限不通过此处设置。",13));
         settings.Children.Add(ButtonFor("打开 Windows 电源和电池设置",()=>Open("ms-settings:powersleep")));
         settings.Children.Add(ButtonFor("打开传统电源选项",()=>Open("control.exe","/name Microsoft.PowerOptions")));
+        AddPowerTimeouts(settings);
         var logging=new CheckBox{Content="保存本地历史（原始数据保留 14 天）",IsChecked=persist,Margin=new Thickness(0,16,0,8)};
         logging.Checked+=(_,_)=>{persist=true;SavePreferences();};logging.Unchecked+=(_,_)=>{persist=false;SavePreferences();};settings.Children.Add(logging);
         var notify=new CheckBox{Content="异常提醒（默认关闭）",IsChecked=alerts,Margin=new Thickness(0,0,0,8)};
@@ -176,6 +177,44 @@ internal sealed class Dashboard : Window
     {
         var b=new Button{Content=name,Padding=new Thickness(10,5,10,5),Margin=new Thickness(0,0,8,8),HorizontalAlignment=HorizontalAlignment.Left};
         b.Click+=(_,_)=>click();return b;
+    }
+    private void AddPowerTimeouts(StackPanel panel)
+    {
+        var row=new WrapPanel();var mode=new ComboBox{Width=135,Margin=new Thickness(0,0,8,8)};
+        foreach(var name in new[]{"插电熄屏","电池熄屏","插电睡眠","电池睡眠"})mode.Items.Add(name);
+        mode.SelectedIndex=0;AutomationProperties.SetName(mode,"要查看的电源设置");
+        var input=new TextBox{Width=65,Margin=new Thickness(0,0,8,8),VerticalContentAlignment=VerticalAlignment.Center};
+        AutomationProperties.SetName(input,"新超时分钟数，0 表示从不");
+        var note=Text("选择一项，读取当前值；分钟数 0 表示从不。",13);
+        PowerPlans.Value? read=null,applied=null,previous=null;
+        void RefreshTimeout()
+        {
+            try
+            {
+                read=PowerPlans.Read(mode.SelectedIndex);
+                input.Text=read.Seconds%60==0?(read.Seconds/60).ToString():"";
+                note.Text=read.Label+"当前为 "+read.Display+"。新值填 0–240 分钟。";
+            }
+            catch(Exception){read=null;note.Text="此系统未提供可用的设置值，请使用 Windows 设置。";}
+        }
+        row.Children.Add(mode);row.Children.Add(ButtonFor("读取当前值",RefreshTimeout));row.Children.Add(input);
+        row.Children.Add(ButtonFor("预览并应用",()=>{
+            if(read is null || read.Index!=mode.SelectedIndex || !uint.TryParse(input.Text,out var minutes) || minutes>240)
+            {note.Text="先读取当前值，并填写 0–240 的整数分钟。";return;}
+            uint seconds=minutes*60;
+            if(read.Seconds==seconds){note.Text="新值与当前值相同。";return;}
+            var label=minutes==0?"从不":minutes+" 分钟";
+            if(MessageBox.Show(this,$"{read.Label}：{read.Display} → {label}\n只更改这一项。确认应用？","电源设置预览",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+            try{var before=read;var next=PowerPlans.Apply(before,seconds);previous=before;applied=next;read=next;note.Text="已写入并读回："+next.Label+" "+next.Display+"。可撤销本次更改。";}
+            catch(Exception ex){note.Text="未确认应用成功："+ex.Message;}
+        }));
+        row.Children.Add(ButtonFor("撤销上次更改",()=>{
+            if(applied is null || previous is null){note.Text="本次运行没有可撤销的更改。";return;}
+            try{var restored=PowerPlans.Apply(applied,previous.Seconds);note.Text="已撤销："+restored.Label+" "+restored.Display;applied=previous=null;read=null;}
+            catch(Exception ex){note.Text="未确认撤销成功："+ex.Message;}
+        }));
+        mode.SelectionChanged+=(_,_)=>{read=null;note.Text="请读取所选项的当前值。";};
+        panel.Children.Add(row);panel.Children.Add(note);
     }
     private void SavePreferences()
     {
