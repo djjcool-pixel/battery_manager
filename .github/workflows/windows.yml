@@ -1,0 +1,31 @@
+name: Windows build and replay
+on:
+  push:
+    branches: [main, 'dot/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Replay diagnosis scenarios
+        run: dotnet run --project tests/PowerTrace.Replay -c Release
+      - name: Publish portable Windows application
+        run: dotnet publish src/PowerTrace/PowerTrace.csproj -c Release -r win-x64 --self-contained true -o out/PowerTrace
+      - name: Exercise Windows telemetry entry point
+        shell: pwsh
+        run: |
+          $p=Start-Process .\out\PowerTrace\PowerTrace.exe -ArgumentList '--smoke' -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerTrace-win-x64-preview
+          path: out/PowerTrace/
+          if-no-files-found: error

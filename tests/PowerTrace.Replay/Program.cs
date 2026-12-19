@@ -1,0 +1,36 @@
+using PowerTrace;
+var epoch=DateTimeOffset.UnixEpoch;
+Sample Read(int t, bool? ac, int? p, double? w, bool gap=false, bool charging=false)
+    =>new(epoch.AddSeconds(t),t,ac,p,charging,w,null,gap);
+PowerEvent Event(int t,bool? ac,string kind="source")=>new(epoch.AddSeconds(t),t,ac,kind);
+var pass=0;
+void Assert(string name,bool yes)
+{
+    if(!yes)throw new Exception("FAIL: "+name);
+    pass++;Console.WriteLine("PASS: "+name);
+}
+Finding D(IEnumerable<Sample> s,params PowerEvent[] e)=>Diagnosis.Evaluate(s,e);
+Assert("no telemetry",D(Array.Empty<Sample>()).Title=="供电状态未知");
+Assert("steady charging",D(new[]{Read(0,true,40,12,charging:true)}).Title=="已接电，正在充电");
+Assert("missing watts",D(new[]{Read(0,true,80,null)}).Title=="已接电，未确认正在充电");
+Assert("battery only",D(new[]{Read(0,false,80,-15)}).Title=="正在使用电池");
+Assert("sustained load",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,70,-6))).Title=="接电时持续净放电");
+Assert("brief dip",D(Enumerable.Range(0,15).Select(i=>Read(i*5,true,70,-6))).Title=="已接电，电池此刻在放电");
+Assert("sparse coverage",D(Enumerable.Range(0,9).Select(i=>Read(i*25,true,70,-6))).Title=="已接电，电池此刻在放电");
+Assert("missing watt coverage",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,70,i>28?-6:null))).Title=="已接电，电池此刻在放电");
+Assert("capacity-only decline",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,73-i/10,null))).Title=="接电时电量下降");
+Assert("estimate recalibration is not monotonic decline",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,i==15?81:73-i/10,null))).Title=="已接电，未确认正在充电");
+Assert("sleep gap",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,70,-6,gap:i==20))).Title=="已接电，电池此刻在放电");
+Assert("double disconnect",D(new[]{Read(30,true,80,null)},Event(0,true),Event(10,false),Event(11,true),Event(20,false),Event(21,true)).Title=="观察到反复切换电源");
+Assert("sleep clears continuity",D(new[]{Read(30,true,80,null)},Event(0,true),Event(10,false),Event(11,null,"sleep"),Event(20,true),Event(21,false),Event(22,true)).Title!="观察到反复切换电源");
+Assert("unknown source clears continuity",D(new[]{Read(30,true,80,null)},Event(0,true),Event(10,false),Event(11,null),Event(20,true),Event(21,false),Event(22,true)).Title!="观察到反复切换电源");
+Assert("health has no false zero",new Battery(1,null,null,45,60,null,null).Health==75 && new Battery(1,null,null,45,0,null,null).Health is null);
+var reminder=new ChargeReminder();
+Assert("invalid threshold rejected",!ChargeReminder.ValidThreshold(49) && !ChargeReminder.ValidThreshold(101));
+Assert("charge reminder only when charging",!reminder.Evaluate(Read(0,true,81,-1),80));
+Assert("charge reminder first crossing",reminder.Evaluate(Read(10,true,80,10),80));
+Assert("charge reminder does not repeat",!reminder.Evaluate(Read(20,true,82,10),80));
+reminder.Evaluate(Read(30,false,82,-10),80);
+Assert("charge reminder rearms after unplug",reminder.Evaluate(Read(40,true,82,10),80));
+Assert("missing capacity does not notify",!reminder.Evaluate(Read(50,true,null,10),80));
+Console.WriteLine($"Replay cases: {pass} passed.");
