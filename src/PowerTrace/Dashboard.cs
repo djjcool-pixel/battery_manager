@@ -12,7 +12,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using LineShape=System.Windows.Shapes.Line;
 using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
@@ -344,7 +344,7 @@ internal sealed class Dashboard : Window
         var scale=Math.Max(5,list.Max(x=>Math.Abs(x.NetW??0)));
         void Line(double x1,double x2,double y1,double y2,Brush color,double thick=1,bool dashed=false)
         {
-            var line=new Line{X1=x1,X2=x2,Y1=y1,Y2=y2,Stroke=color,StrokeThickness=thick};
+            var line=new LineShape{X1=x1,X2=x2,Y1=y1,Y2=y2,Stroke=color,StrokeThickness=thick};
             if(dashed)line.StrokeDashArray=new DoubleCollection{3,3};chart.Children.Add(line);
         }
         foreach(var y in new[]{25d,79d,126d,180d})Line(0,width,y,y,SystemColors.ControlDarkBrush);
