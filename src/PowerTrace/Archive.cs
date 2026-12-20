@@ -19,7 +19,7 @@ internal sealed class StoreQueue : IDisposable
             await foreach(var action in work.Reader.ReadAllAsync())
             {
                 try {action();}
-                catch(Exception ex){error(ex.GetType().Name);}
+                catch(Exception ex){error(History.ExplainFailure(ex));}
             }
         });
     }
@@ -44,15 +44,7 @@ internal sealed record Archive(Sample[] Samples,PowerEvent[] Events,Session[] Se
 internal sealed partial class History
 {
     internal void Profile(string id,string label,double? rated)=>Run("INSERT OR REPLACE INTO profiles VALUES($0,$1,$2)",id,label,rated);
-    internal void Notice(string kind,string message)=>Run("INSERT INTO notices VALUES($0,$1,$2)",DateTimeOffset.UtcNow.ToString("O"),kind,message);
-    internal double? TypicalDischarge(double? cpu)
-    {
-        using var c=db.CreateCommand();
-        c.CommandText="SELECT CASE WHEN count(*)>=12 THEN avg(-watts) END FROM samples WHERE ts>= $from AND gap=0 AND ac=0 AND watts < -1 AND abs(cpu-$cpu)<15";
-        c.Parameters.AddWithValue("$from",DateTimeOffset.UtcNow.AddDays(-7).ToString("O"));
-        c.Parameters.AddWithValue("$cpu",(object?)cpu??DBNull.Value);
-        return c.ExecuteScalar() as double?;
-    }
+    internal void Notice(NoticeItem item)=>Run("INSERT INTO notices VALUES($0,$1,$2)",item.At.ToUniversalTime().ToString("O"),item.Kind,item.Message);
     internal Archive Read(DateTimeOffset from,DateTimeOffset until,string? id=null)
     {
         using var c=db.CreateCommand();
@@ -86,12 +78,14 @@ internal sealed partial class History
         while(r.Read())notices.Add($"{DateTimeOffset.Parse(r.GetString(0)).LocalDateTime:MM-dd HH:mm}   {r.GetString(1)}   {r.GetString(2)}");
         return new(rows.ToArray(),events.ToArray(),sessions.ToArray(),notices.ToArray());
     }
-    internal string[] RecentNotices()
+    internal NoticeItem[] RecentNotices()
     {
-        using var c=db.CreateCommand();c.CommandText="SELECT ts,kind,message FROM notices ORDER BY ts DESC LIMIT 100";
-        var rows=new List<string>();
+        using var c=db.CreateCommand();c.CommandText="SELECT ts,kind,message FROM notices ORDER BY ts DESC,rowid DESC LIMIT 100";
+        var rows=new List<NoticeItem>();
         using var r=c.ExecuteReader();
-        while(r.Read())rows.Add($"{DateTimeOffset.Parse(r.GetString(0)).LocalDateTime:MM-dd HH:mm}   {r.GetString(1)}   {r.GetString(2)}");
+        while(r.Read())
+            if(!r.IsDBNull(0)&&!r.IsDBNull(1)&&!r.IsDBNull(2)&&DateTimeOffset.TryParse(r.GetString(0),out var time))
+                rows.Add(new(time,r.GetString(1),r.GetString(2)));
         return rows.ToArray();
     }
     internal long Bytes()=>Directory.GetFiles(Folder,"history.db*").Sum(f=>new FileInfo(f).Length);

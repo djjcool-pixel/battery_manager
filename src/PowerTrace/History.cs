@@ -13,10 +13,12 @@ internal sealed partial class History : IDisposable
     internal History()
     {
         Directory.CreateDirectory(Folder);
-        db=new(new SqliteConnectionStringBuilder{DataSource=Path.Combine(Folder,"history.db"),DefaultTimeout=3}.ToString());
-        db.Open();
-        Run("""
-          PRAGMA journal_mode=WAL;
+        db=new(new SqliteConnectionStringBuilder{DataSource=Path.Combine(Folder,"history.db"),DefaultTimeout=1,Pooling=false}.ToString());
+        try
+        {
+            db.Open();
+            Run("PRAGMA journal_mode=WAL");
+            Atomic(()=>Run("""
           CREATE TABLE IF NOT EXISTS profiles(sid TEXT PRIMARY KEY,label TEXT,rating REAL);
           CREATE TABLE IF NOT EXISTS notices(ts TEXT,kind TEXT,message TEXT);
           CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY,charged REAL,spent REAL,seconds REAL,online REAL);
@@ -30,20 +32,82 @@ internal sealed partial class History : IDisposable
           CREATE INDEX IF NOT EXISTS events_sid ON events(sid,ts);
           UPDATE sessions SET finished=COALESCE((SELECT MAX(ts) FROM samples WHERE sid=sessions.id),started),
              summary='中断 · 上次未正常结束' WHERE finished IS NULL;
-          """);
+          """));
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
     }
+    private SqliteTransaction? transaction;
+    private void Atomic(Action write)
+    {
+        using var tx=db.BeginTransaction();
+        transaction=tx;
+        try
+        {
+            write();
+            tx.Commit();
+        }
+        finally {transaction=null;}
+    }
+    // Exercise the writer lock without adding records or changing the retention policy.
+    internal void CheckAccess()
+    {
+        using var tx=db.BeginTransaction();
+        using var c=db.CreateCommand();
+        c.Transaction=tx;
+        c.CommandText="SELECT ts FROM samples ORDER BY ts DESC LIMIT 1";
+        c.ExecuteScalar();
+        tx.Rollback();
+    }
+
+    internal void StartSession(string id,DateTimeOffset at,string label,double? rating)
+        =>Atomic(()=>{Begin(id,at);Profile(id,label,rating);});
+
+    private bool lostInterval;
+    internal void SaveReading(Sample current,string id,Sample? prior)
+    {
+        // Do not interpolate across a failed commit, even on an immediate retry.
+        var row=lostInterval?current with {Gap=true}:current;
+        lostInterval=true;
+        if(prior==null||row.Gap)Save(row,id);
+        else Atomic(()=>{Save(row,id);Accumulate(prior,row);});
+        lostInterval=false;
+    }
+
+    internal static string ExplainFailure(Exception error)=>error switch
+    {
+        SqliteException {SqliteErrorCode:5 or 6}=>"数据库正忙，请稍后再试",
+        SqliteException {SqliteErrorCode:11 or 26}=>"数据库格式异常，请保留原文件并检查备份",
+        SqliteException {SqliteErrorCode:13}=>"磁盘空间不足，请检查可用空间",
+        SqliteException {SqliteErrorCode:8 or 14} or UnauthorizedAccessException=>"无法访问本地数据目录，请检查写入权限",
+        SqliteException {SqliteErrorCode:10} or IOException=>"存储设备读写失败，请检查磁盘",
+        InvalidOperationException=>"本地记录队列不可用",
+        _=>"本地存储异常（"+error.GetType().Name+"）"
+    };
     private void Run(string sql,params object?[] values)
     {
-        using var c=db.CreateCommand();c.CommandText=sql;
+        using var c=db.CreateCommand();c.Transaction=transaction;c.CommandText=sql;
         for(var i=0;i<values.Length;i++) c.Parameters.AddWithValue("$"+i,values[i]??DBNull.Value);
         c.ExecuteNonQuery();
     }
-    internal void Save(Sample x,string sid)=>Run("INSERT INTO samples VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8)",x.Time.ToString("O"),sid,x.Seconds,x.Ac,x.Percent,x.Charging,x.NetW,x.Cpu,x.Gap);
-    internal void Save(PowerEvent x,string sid)=>Run("INSERT INTO events VALUES($0,$1,$2,$3,$4)",x.Time.ToString("O"),sid,x.Seconds,x.Ac,x.Kind);
-    internal void SaveHealth(IEnumerable<Battery> values)
+    internal void Save(Sample x,string sid)
     {
-        foreach(var b in values.Where(b=>b.DesignWh is >0 && b.FullWh is >0))
-            Run("INSERT OR IGNORE INTO health VALUES($0,$1,$2,$3)",DateTimeOffset.UtcNow.ToString("yyyy-MM-dd"),b.Slot,b.FullWh,b.DesignWh);
+        InvalidateLateWrite(x.Time);
+        Run("INSERT INTO samples VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8)",x.Time.ToUniversalTime().ToString("O"),sid,x.Seconds,x.Ac,x.Percent,x.Charging,x.NetW,x.Cpu,x.Gap);
+    }
+    internal void Save(PowerEvent x,string sid)
+    {
+        InvalidateLateWrite(x.Time);
+        Run("INSERT INTO events VALUES($0,$1,$2,$3,$4)",x.Time.ToUniversalTime().ToString("O"),sid,x.Seconds,x.Ac,x.Kind);
+    }
+    internal void SaveHealth(IEnumerable<Battery> values,DateTimeOffset? sampleTime=null)
+    {
+        var day=(sampleTime??DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+        foreach(var b in values.Where(b=>b.DesignWh is double design && b.FullWh is double full && HealthReview.Valid(full,design)))
+            Run("INSERT OR IGNORE INTO health VALUES($0,$1,$2,$3)",day,b.Slot,b.FullWh,b.DesignWh);
     }
     internal List<(string Day,int Slot,double Full,double Design)> ReadHealth()
     {
@@ -55,20 +119,18 @@ internal sealed partial class History : IDisposable
     internal void Begin(string id,DateTimeOffset start)=>Run("INSERT INTO sessions(id,started) VALUES($0,$1)",id,start.ToString("O"));
     internal void End(string id,DateTimeOffset end,string summary) =>
         Run("INSERT INTO sessions(id,started,finished,summary) VALUES($0,COALESCE((SELECT MIN(ts) FROM samples WHERE sid=$0),$1),$1,$2) ON CONFLICT(id) DO UPDATE SET finished=$1,summary=$2",id,end.ToString("O"),summary);
-    internal void Prune(int days=14)
+    internal void Prune(int days=14)=>Atomic(()=>
     {
+        checkpoint=null;
         var cutoff=DateTimeOffset.UtcNow.AddDays(-days).ToString("O");
         Run("DELETE FROM notices WHERE ts<$0; DELETE FROM profiles WHERE sid IN (SELECT id FROM sessions WHERE started<$0); DELETE FROM daily WHERE day<$1;",cutoff,DateTime.UtcNow.AddDays(-180).ToString("yyyy-MM-dd"));
         Run("DELETE FROM samples WHERE ts<$0; DELETE FROM events WHERE ts<$0; DELETE FROM sessions WHERE started<$0;",cutoff);
-        Run("DELETE FROM health WHERE day<$0",DateTimeOffset.UtcNow.AddDays(-180).ToString("yyyy-MM-dd"));
-    }
-    internal void Clear()=>Run("DELETE FROM daily; DELETE FROM profiles; DELETE FROM notices; DELETE FROM samples; DELETE FROM events; DELETE FROM health; DELETE FROM sessions;");
-    internal static string Csv(IEnumerable<Sample> samples)
+        Run("DELETE FROM health WHERE day<$0",DateTimeOffset.UtcNow.AddDays(-180).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
+    });
+    internal void Clear()=>Atomic(()=>
     {
-        string F(double? v)=>v?.ToString("0.###",CultureInfo.InvariantCulture)??"";
-        return "utc,seconds,ac,percent,charging,battery_net_w,cpu_percent,gap\r\n" +
-            string.Join("\r\n",samples.Select(x=>string.Join(",",x.Time.ToUniversalTime().ToString("O"),F(x.Seconds),
-                x.Ac is null ? "" : x.Ac.Value ? "1" : "0",F(x.Percent),x.Charging?"1":"0",F(x.NetW),F(x.Cpu),x.Gap?"1":"0")));
-    }
+        checkpoint=null;
+        Run("DELETE FROM daily; DELETE FROM profiles; DELETE FROM notices; DELETE FROM samples; DELETE FROM events; DELETE FROM health; DELETE FROM sessions;");
+    });
     public void Dispose()=>db.Dispose();
 }

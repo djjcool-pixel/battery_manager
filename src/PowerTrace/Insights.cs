@@ -13,10 +13,16 @@ internal sealed record Totals(double Seconds,double Online,double DischargeOnAc,
         $"观察到充电开始 {Starts} 次   ·   来源切换 {Switches} 次   ·   ≥90% {High/60:0.#} 分钟   ·   ≤20% {Low/60:0.#} 分钟";
 }
 
-internal static class Insights
+internal static partial class Insights
 {
+    // Windows sends an initial value on registration, not a transition.
+    internal static bool SourceChanged(bool observed,bool? prior,bool? next)=>observed&&prior!=next;
     internal static int Interval(bool recording,bool visible,bool burst,bool? ac,bool stable) =>
         recording||burst ? 2 : visible ? 5 : ac==true&&stable ? 30 : 15;
+
+    internal static bool ObserveDrop(Sample previous,Sample current) =>
+        !current.Gap&&previous.Ac==true&&current.Ac==true&&previous.Percent>current.Percent&&
+        current.Seconds>previous.Seconds&&current.Seconds-previous.Seconds<=40;
 
     // Integrate only consecutive observations. Never extrapolate across a break.
     internal static Totals Measure(IReadOnlyList<Sample> rows,IEnumerable<PowerEvent> events)
@@ -31,7 +37,7 @@ internal static class Insights
             prior=e.Ac;
         }
         int j=0;
-        var watts=new List<double>();
+        double min=double.PositiveInfinity,max=double.NegativeInfinity;
         for(int i=1;i<rows.Count;i++)
         {
             var a=rows[i-1];var b=rows[i];
@@ -49,7 +55,10 @@ internal static class Insights
             if(a.Percent>=90)high+=dt;
             if(a.Percent<=20)low+=dt;
             if(a.NetW is not double u||b.NetW is not double v)continue;
-            known+=dt;watts.Add(u);watts.Add(v);
+            if(!double.IsFinite(u)||!double.IsFinite(v))continue;
+            known+=dt;
+            min=Math.Min(min,Math.Min(u,v));
+            max=Math.Max(max,Math.Max(u,v));
             if(a.Ac==true&&u< -1&&v< -1)negative+=dt;
             // Integrate positive and negative triangles separately when zero is crossed.
             double sum=(u+v)*dt/7200;
@@ -57,42 +66,7 @@ internal static class Insights
             input+=pos;output+=pos-sum;
         }
         return new(sec,ac,negative,input,output,known,high,low,starts,switches,
-            watts.Count==0?null:watts.Min(),watts.Count==0?null:watts.Max());
-    }
-
-    internal static string Predict(IReadOnlyList<Sample> rows,List<Battery> packs,int target,double? historic)
-    {
-        if(rows.Count==0||packs.Count==0||packs.Any(p=>p.FullWh is not >0||p.RemainingWh is null or <0))return "容量数据不足，暂不预测";
-        var x=rows[^1];
-        if(x.Ac==null||x.NetW==null||Math.Abs(x.NetW.Value)<1||x.Ac==false&&x.NetW>0||x.NetW<0&&x.Charging)
-            return "方向不稳定或功率不足，暂不预测";
-        double remaining=packs.Sum(p=>p.RemainingWh!.Value),full=packs.Sum(p=>p.FullWh!.Value);
-        if(remaining>full*1.05)return "容量读数冲突，暂不预测";
-        var tail=new List<Sample>();
-        for(int i=rows.Count-1;i>=0;i--)
-        {
-            var a=rows[i];
-            if(x.Seconds-a.Seconds>900||a.Ac!=x.Ac||a.NetW is not double w||Math.Sign(w)!=Math.Sign(x.NetW.Value)||
-                Math.Abs(w)<1||i<rows.Count-1&&rows[i+1].Seconds-a.Seconds>40)break;
-            tail.Add(a);
-            if(a.Gap)break;
-        }
-        if(tail.Count<3||x.Seconds-tail[^1].Seconds<20)return "等待至少 20 秒连续同向读数";
-        string Eta(double energy,double? rate)
-        {
-            if(energy<=0)return "已达到";
-            if(rate is null or <1||energy/rate>72)return "样本不足";
-            var t=TimeSpan.FromMinutes(Math.Ceiling(energy/rate.Value*60));
-            return $"{(int)t.TotalHours} 小时 {t.Minutes} 分";
-        }
-        tail.Reverse();
-        var recent=tail.Where(s=>s.Seconds>=x.Seconds-65).ToList();
-        double? Rate(List<Sample> s)=>Math.Abs(Measure(s,Array.Empty<PowerEvent>()).Average??0);
-        var avg=Rate(tail);
-        if(x.Ac==true&&x.NetW>0)
-            return $"预计到 {target}%　{Eta(full*target/100-remaining,avg)}　 ·　充满 {Eta(full-remaining,avg)}（末段可能减速）";
-        if(x.Ac==true)return "外接供电下净放电，暂不推算独立续航";
-        return $"预计续航　近期 {Eta(remaining,Rate(recent))}　 ·　平滑 {Eta(remaining,x.Seconds-tail[0].Seconds>=300?avg:null)}　 ·　历史 {Eta(remaining,historic)}";
+            known==0?null:min,known==0?null:max);
     }
 
     internal static string Charges(Sample[] samples,PowerEvent[] events)
@@ -128,9 +102,9 @@ internal static class Insights
         var total=Measure(rows,events);
         double d=(rows[^1].Time-rows[0].Time).TotalSeconds;
         var coverage=d>0?Math.Min(100,100*total.Known/d):0;
-        var dips=rows.Where(x=>x.Ac==true&&x.NetW< -1&&x.Cpu.HasValue).ToList();
+        var dipCpu=rows.Where(x=>x.Ac==true&&x.NetW< -1).Average(x=>x.Cpu);
         return $"{rows.Length} 个样本　·　跨度 {d/60:0.0} 分钟　·　功率覆盖 {coverage:0}%\n"+total.Summary+
             (d<120||coverage<80?"\n证据有限，持续时长或有效覆盖不足。":"")+
-            (dips.Count>0?$"\n接电净放电时平均 CPU {dips.Average(x=>x.Cpu):0}%（仅时间关联）":"");
+            (dipCpu.HasValue?$"\n接电净放电时平均 CPU {dipCpu:0}%（仅时间关联）":"");
     }
 }

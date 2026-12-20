@@ -3,8 +3,10 @@ using System.Threading;
 using System.Windows;
 
 namespace PowerTrace;
+
 internal static class Program
 {
+    private const string Key=@"Local\PowerTrace.Desktop.UserSession";
     [STAThread]
     public static void Main(string[] args)
     {
@@ -14,9 +16,38 @@ internal static class Program
             if (state.Sample.Percent is <0 or >100) Environment.ExitCode=1;
             return;
         }
-        using var mutex=new Mutex(true,@"Local\PowerTrace.Desktop.UserSession",out var first);
-        if (!first) { MessageBox.Show("PowerTrace 已在运行。请从系统托盘打开。","PowerTrace");return; }
+        Run(args,Key);
+    }
+
+    internal static void Run(string[] args,string key,Action<Application,Dashboard>? onReady=null)
+    {
+        bool hidden=Array.Exists(args,x=>x=="--tray");
+        using var activate=new EventWaitHandle(false,EventResetMode.AutoReset,key+".Show",out bool ownsSignal);
+        using var mutex=new Mutex(true,key,out var first);
+        if(!first)
+        {
+            if(!hidden)
+            {
+                if(ownsSignal)MessageBox.Show("旧版本已在运行，请从托盘打开。","PowerTrace");
+                else activate.Set();
+            }
+            return;
+        }
         var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
-        app.Run(new Dashboard());
+        var dashboard=new Dashboard();
+        app.MainWindow=dashboard;
+        var listener=ThreadPool.RegisterWaitForSingleObject(activate,(_,_)=>{
+            if(!app.Dispatcher.HasShutdownStarted)app.Dispatcher.BeginInvoke(new Action(dashboard.Restore));
+        },null,Timeout.Infinite,false);
+        try
+        {
+            app.Startup+=(_,_)=>{
+                if(hidden)dashboard.StartInTray();
+                onReady?.Invoke(app,dashboard);
+            };
+            if(hidden)app.Run();
+            else app.Run(dashboard);
+        }
+        finally{listener.Unregister(null);}
     }
 }

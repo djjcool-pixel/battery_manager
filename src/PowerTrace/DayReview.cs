@@ -18,6 +18,7 @@ internal sealed partial class Dashboard
     private string period="今天";
     private void SelectPeriod(string title,int days=1)
     {
+        if(title!="自定义")selectedReview=null;
         period=title;
         foreach(var b in quick.Children.OfType<Button>())b.Tag=Equals(b.Content,title)?"primary":"";
         customDates.Visibility=title=="自定义"?Visibility.Visible:Visibility.Collapsed;
@@ -44,8 +45,8 @@ internal sealed partial class Dashboard
         if(data.Length==0)
         {
             story.Children.Add(Text("这段时间没有电池记录",21,true));
-            story.Children.Add(Text(persist?"换个日期看看，或开始一次短诊断。":"历史保存已暂停，可在设置中恢复。",14));
-            story.Children.Add(ButtonFor(persist?"前往诊断":"打开设置",()=>tabs.SelectedIndex=persist?1:5));
+            story.Children.Add(Text(persist?"运行期间会自动记录用电情况，可以换个日期看看。":"历史保存已暂停，可在设置中恢复。",14));
+            if(!persist)story.Children.Add(ButtonFor("打开设置",()=>tabs.SelectedIndex=3));
             return;
         }
         var t=Insights.Measure(data,result.Events);
@@ -70,14 +71,20 @@ internal sealed partial class Dashboard
             t.Seconds<120?"记录还很短，暂时无法判断是否持续掉电。":
             t.Switches>=2?"如果没有主动切换电源，可点开下方事件查看前后变化。":
             t.Known<t.Seconds*.8?"部分时段没有功率读数，下面只统计有数据的区间。":
+            t.Online==0?$"记录期间使用电池供电，平均净功率 {t.Average:0.0} W。负值代表放电。":
             "已记录的区间内没有发现持续接电掉电的提示。空白时段未参与判断。";
+        if(!session&&selectedReview is {} hint&&from.SelectedDate==hint.Date&&to.SelectedDate==hint.Date)
+        {
+            story.Children.Add(Text($"周报回看  ·  {hint.Date:MM-dd}",16,true));
+            story.Children.Add(Text(hint.Message,15));
+        }
         story.Children.Add(Text(title,22,true));
         story.Children.Add(Text(advice,14));
         if(battery.Length>2)
         {
             var low=battery.MinBy(b=>b.Percent)!;
             if(low.Percent<battery[0].Percent && low.Percent<battery[^1].Percent)
-                story.Children.Add(Text($"{low.Time.LocalDateTime:MM-dd HH:mm} 电量最低为 {low.Percent}%，之后回升到 {battery[^1].Percent}%。",14));
+                story.Children.Add(Text($"{low.Time.LocalDateTime:MM-dd HH:mm} 电量最低为 {low.Percent}%，末次记录为 {battery[^1].Percent}%。",14));
         }
         var cards=new System.Windows.Controls.Primitives.UniformGrid{Columns=3,Margin=new Thickness(0,10,0,4)};
         void Stat(string key,string value)
@@ -87,6 +94,7 @@ internal sealed partial class Dashboard
         Stat("起止电量",level);Stat("累计接电",LengthText(t.Online));Stat("电池供电",LengthText(Math.Max(0,t.Seconds-t.Online)));
         story.Children.Add(cards);
         story.Children.Add(Text($"{data[0].Time.LocalDateTime:MM-dd HH:mm:ss} 至 {data[^1].Time.LocalDateTime:MM-dd HH:mm:ss}    ·    有效记录 {LengthText(t.Seconds)}    ·    切换 {t.Switches} 次",12));
+        if((data[^1].Time-data[0].Time).TotalSeconds-t.Seconds>60)story.Children.Add(Text("记录有中断，空白处的用电情况未知。",13));
         if(t.Known>0)story.Children.Add(Text($"电池约充入 {t.Input:0.00} Wh，放出 {t.Output:0.00} Wh。仅统计有功率读数的区间。",13));
         if(battery.Length>1)
         {

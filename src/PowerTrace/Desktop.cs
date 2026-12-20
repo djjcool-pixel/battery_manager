@@ -14,7 +14,6 @@ namespace PowerTrace;
 internal sealed partial class Dashboard
 {
     private readonly TextBlock storageSize=Text("",12);
-    private readonly Dictionary<string,double> delivered=new();
     private readonly Forms.ToolStripMenuItem trayState=new(){Enabled=false};
     private D.Icon? trayImage;
     private string iconKey="";
@@ -26,9 +25,9 @@ internal sealed partial class Dashboard
     private static Color Palette(string color,bool night)
     {
         string hex=night?color switch {
-            "F2F5F8"=>"202124","FAFAFA"=>"252629","FFFFFF"=>"303134","F4F4F4"=>"353639",
-            "E7F2FC"=>"17364C","E4E4E4" or "E5E5E5" or "22000000" or "16000000"=>"4D5056",
-            "09000000"=>"393A40","10000000"=>"424650","B42318"=>"FFB2A5","757575"=>"B9BDC2",
+            "F2F5F8"=>"1C2021","FAFAFA"=>"222627","FFFFFF"=>"292D2E","F4F4F4"=>"343839",
+            "E7F2FC"=>"17364C","E4E4E4" or "E5E5E5" or "16000000"=>"222627","22000000"=>"424748",
+            "09000000"=>"343A3B","10000000"=>"303839","B42318"=>"FFB2A5","757575"=>"B9BDC2",
             _=>"F3F5F8"}:color;
         return (Color)ColorConverter.ConvertFromString("#"+hex);
     }
@@ -48,6 +47,10 @@ internal sealed partial class Dashboard
             try{dark=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",1) is 0;}
             catch(Exception){dark=false;}
         }
+        Resources["ActionInk"]=dark?Brushes.Black:Brushes.White;
+        Resources["IconInk"]=new SolidColorBrush(dark?Color.FromRgb(142,211,230):Color.FromRgb(0,98,142));
+        Resources["AcInk"]=new SolidColorBrush(dark?Color.FromRgb(36,174,182):Color.FromRgb(3,123,138));
+        Resources["BatteryInk"]=new SolidColorBrush(dark?Color.FromRgb(169,158,249):Color.FromRgb(104,83,186));
         foreach(var key in "51565B FAFAFA 16000000 1A1A1A 09000000 10000000 555555 191919 22000000 B42318 F4F4F4 757575 8A8A8A FFFFFF".Split(' '))
             Resources["C"+key]=new SolidColorBrush(Palette(key,dark));
         foreach(var p in paints)if(!p.Brush.IsFrozen)p.Brush.Color=Palette(p.Color,dark);
@@ -64,28 +67,49 @@ internal sealed partial class Dashboard
         {
             var hwnd=HwndSource.FromHwnd(handle);
             if(hwnd?.CompositionTarget!=null)hwnd.CompositionTarget.BackgroundColor=Colors.Transparent;
-            Background=Brushes.Transparent;
+            // Some composition hosts return black despite accepting the backdrop.
+            var tint=Palette("F2F5F8",dark);
+            tint.A=235;
+            Background=new SolidColorBrush(tint);
         }
         chart.InvalidateVisual();past.InvalidateVisual();
     }
 
+    private void ApplyRenderingMode()
+    {
+        RenderOptions.ProcessRenderMode=prefs.HardwareRendering?RenderMode.Default:RenderMode.SoftwareOnly;
+    }
     private void SetupPrivacy(StackPanel root,StackPanel data)
     {
+        void Choice(StackPanel parent,string label,ComboBox box)
+        {
+            System.Windows.Automation.AutomationProperties.SetName(box,label);
+            var row=new DockPanel{Margin=new Thickness(4,3,4,6)};
+            DockPanel.SetDock(box,Dock.Right);
+            row.Children.Add(box);
+            var title=Text(label,15);title.VerticalAlignment=VerticalAlignment.Center;title.Margin=new Thickness(0,0,6,0);
+            row.Children.Add(title);parent.Children.Add(row);
+        }
         var appearance=new StackPanel();
         appearance.Children.Add(Text("外观",16,true));
         root.Children.Insert(1,PanelCard(appearance));
         var picker=new ComboBox{ItemsSource=new[]{"跟随系统","浅色","深色"},SelectedItem=prefs.Theme,Width=180,HorizontalAlignment=HorizontalAlignment.Left};
         picker.SelectionChanged+=(_,_)=>{prefs=prefs with {Theme=(string)picker.SelectedItem};ApplyAppearance();SavePreferences();};
-        appearance.Children.Add(picker);
-        data.Children.Insert(0,storageSize);
-        data.Children.Add(Text("原始记录保留天数（缩短将在下次清理时生效）",13));
+        Choice(appearance,"应用主题",picker);
+        var hardware=new CheckBox{Content="允许图形硬件加速",IsChecked=prefs.HardwareRendering,Margin=new Thickness(0,0,0,4)};
+        hardware.Click+=(_,_)=>{
+            prefs=prefs with{HardwareRendering=hardware.IsChecked==true};
+            ApplyRenderingMode();SavePreferences();
+        };
+        appearance.Children.Add(hardware);
+        appearance.Children.Add(Text("如果滚动或查看曲线时卡顿，可尝试开启硬件加速。仅影响本应用。",13));
         var days=new ComboBox{ItemsSource=new[]{7,14,30},SelectedItem=Retention,Width=90,HorizontalAlignment=HorizontalAlignment.Left};
         days.SelectionChanged+=(_,_)=>{prefs=prefs with{Retention=(int)days.SelectedItem};SavePreferences();};
-        data.Children.Add(days);
-        data.Children.Add(Text("暂停只影响后续写入。历史、组合别名和通知留在本机。清除会移除全部历史及日汇总。",13));
+        Choice(data,"保留天数",days);
+        data.Children.Add(Text("缩短期限后，较早的记录将在下次清理时删除。健康与每日汇总保留 180 天。",13));
         var notifications=Page("通知");
         notifications.Children.Add(Text("通知中心",25,true));
-        var options=Section(notifications,"本机提醒");
+        var options=MoreInfo(notifications,"提醒类型与免打扰");
         void Toggle(string label,bool initial,Action<bool> set)
         {
             var box=new CheckBox{Content=label,IsChecked=initial,Margin=new Thickness(0,4,0,6)};
@@ -97,42 +121,23 @@ internal sealed partial class Dashboard
         Toggle("低电量（20%）",prefs.Low,x=>prefs=prefs with{Low=x});
         Toggle("外接电源切换",prefs.Source,x=>prefs=prefs with{Source=x});
         Toggle("充电完成",prefs.Full,x=>prefs=prefs with{Full=x});
-        options.Children.Add(Text("到量与异常提醒在设置中管理。相同异常 15 分钟内合并，静音期间仍可查看已启用的通知。",13));
-        var log=Section(notifications,"最近通知");
-        log.Children.Add(ButtonFor("查看历史事件",()=>tabs.SelectedItem=historyTab));log.Children.Add(noticeLog);
-        var tab=(TabItem)tabs.Items[tabs.Items.Count-1];
-        tab.IsSelected=false;
-        tabs.SelectionChanged+=async (_,e)=>{
-            if(e.OriginalSource!=tabs||tabs.SelectedItem!=tab||history==null)return;
-            try{var rows=await store.Query(()=>history.RecentNotices());noticeLog.Text=rows.Length==0?"暂无通知":string.Join("\n",rows);}
-            catch(Exception){noticeLog.Text="通知记录暂不可用";}
-        };
-    }
-    private void Notify(string kind,string message,bool enabled,int cooldown)
-    {
-        if(!enabled)return;
-        string key=kind=="异常"?kind+message:kind;
-        var now=clock.Elapsed.TotalSeconds;
-        if(delivered.TryGetValue(key,out var t)&&now-t<cooldown)return;
-        delivered[key]=now;
-        Write(()=>history!.Notice(kind,message));
-        noticeLog.Text=string.Join("\n",($"{DateTime.Now:MM-dd HH:mm}   {kind}   {message}\n"+noticeLog.Text).Split('\n').Take(100));
-        if(prefs.Mute||prefs.Quiet&&(DateTime.Now.Hour>=22||DateTime.Now.Hour<8))return;
-        tray.ShowBalloonTip(4000,"PowerTrace · "+kind,message,Forms.ToolTipIcon.Info);
+        options.Children.Add(ButtonFor("设置到量和异常提醒",()=>tabs.SelectedIndex=3));
+        options.Children.Add(Text("静音和夜间免打扰只关闭弹窗。已启用的提醒仍在这里显示。",13));
+        BuildNoticeFeed(notifications);
     }
     private void SetupTray(Forms.ContextMenuStrip menu)
     {
         menu.Items.Insert(0,trayState);
-        menu.Items.Add("诊断记录",null,(_,_)=>{Restore();tabs.SelectedIndex=1;});
         menu.Items.Add("历史与异常",null,(_,_)=>{Restore();tabs.SelectedItem=historyTab;});
-        menu.Items.Add("设置",null,(_,_)=>{Restore();tabs.SelectedIndex=5;});
-        menu.Items.Add("暂停 / 恢复历史",null,(_,_)=>{if(logging.IsEnabled)logging.IsChecked=!logging.IsChecked;});
-        menu.Opening+=(_,_)=>menu.Items[5].Enabled=logging.IsEnabled;
-        tray.BalloonTipClicked+=(_,_)=>{Restore();tabs.SelectedIndex=6;};
+        menu.Items.Add("设置",null,(_,_)=>{Restore();tabs.SelectedIndex=3;});
+        var toggle=menu.Items.Add("暂停保存历史",null,(_,_)=>{if(logging.IsEnabled)logging.IsChecked=!logging.IsChecked;});
+        menu.Opening+=(_,_)=>{toggle.Enabled=logging.IsEnabled;toggle.Text=persist?"暂停保存历史":"恢复保存历史";};
+        menu.Items.Add("今日用电报告",null,(_,_)=>{Restore();tabs.SelectedIndex=0;SelectReport(false);RefreshReport();});
+        tray.BalloonTipClicked+=(_,_)=>{Restore();tabs.SelectedIndex=4;};
     }
     private void UpdateTray(Sample x,bool warning)
     {
-        trayState.Text=tray.Text;
+        if(trayState.Text!=tray.Text)trayState.Text=tray.Text;
         string key=$"{x.Percent}/{x.Ac}/{warning}/{x.NetW>1}/{x.NetW< -1}";
         if(key==iconKey)return;
         using var bitmap=new D.Bitmap(32,32);

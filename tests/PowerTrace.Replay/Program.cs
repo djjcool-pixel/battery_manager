@@ -13,6 +13,8 @@ Finding D(IEnumerable<Sample> s,params PowerEvent[] e)=>Diagnosis.Evaluate(s,e);
 Assert("no telemetry",D(Array.Empty<Sample>()).Title=="供电状态未知");
 Assert("steady charging",D(new[]{Read(0,true,40,12,charging:true)}).Title=="已接电，正在充电");
 Assert("missing watts",D(new[]{Read(0,true,80,null)}).Title=="已接电，未确认正在充电");
+Assert("low battery advice",D(new[]{Read(0,false,20,-15)}).Next.Contains("保存工作"));
+Assert("ordinary battery use requires no diagnosis",D(new[]{Read(0,false,50,-15)}).Next.Contains("无需手动"));
 Assert("battery only",D(new[]{Read(0,false,80,-15)}).Title=="正在使用电池");
 Assert("sustained load",D(Enumerable.Range(0,31).Select(i=>Read(i*5,true,70,-6))).Title=="接电时持续净放电");
 Assert("brief dip",D(Enumerable.Range(0,15).Select(i=>Read(i*5,true,70,-6))).Title=="已接电，电池此刻在放电");
