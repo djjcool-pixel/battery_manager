@@ -22,6 +22,9 @@ jobs:
       - name: Verify narrow WPF controls and notification navigation
         timeout-minutes: 4
         run: dotnet run --project tests/PowerTrace.Checks -c Release --no-build -- --show --narrow --notice-test --runtime-demo
+      - name: Check charging preview and consent with a simulated device
+        timeout-minutes: 4
+        run: dotnet run --project tests/PowerTrace.Checks -c Release --no-build -- --show --notice-test --runtime-demo --charge-sim
       - name: Publish portable Windows application
         run: dotnet publish src/PowerTrace/PowerTrace.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o out/PowerTrace
       - name: Exercise Windows telemetry entry point
@@ -31,12 +34,12 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Smoke test failed: $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerTrace-win-x64-rc2
+          name: PowerTrace-win-x64-rc4
           path: out/PowerTrace/
           if-no-files-found: error
 
-  rc2:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/powertrace-rc2' && github.event.created && github.repository == 'djjcool-pixel/battery_manager'
+  rc4:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/powertrace-rc4' && github.event.created && github.repository == 'djjcool-pixel/battery_manager'
     needs: verify
     runs-on: windows-latest
     permissions:
@@ -47,15 +50,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: PowerTrace-win-x64-rc2
+          name: PowerTrace-win-x64-rc4
           path: portable
-      - name: Publish verified RC 2 as a prerelease
+      - name: Publish verified RC 4 as a prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "PowerTrace-RC2-win-x64.zip"
+          $zip = "PowerTrace-RC4-win-x64.zip"
           if (!(Test-Path portable/PowerTrace.exe)) { throw "Missing portable application" }
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path portable).Path, (Join-Path $PWD $zip))
           "$((Get-FileHash $zip -Algorithm SHA256).Hash)  $zip" | Set-Content "$zip.sha256" -Encoding ascii
-          gh release create v1.0.0-rc.2 $zip "$zip.sha256" --target "$env:GITHUB_SHA" --prerelease --title "PowerTrace 1.0 RC 2" --notes-file docs/RC2.md
+          gh release create v1.0.0-rc.4 $zip "$zip.sha256" --target "$env:GITHUB_SHA" --prerelease --title "PowerTrace 1.0 RC 4" --notes-file docs/RC4.md

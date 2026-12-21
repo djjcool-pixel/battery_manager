@@ -24,11 +24,13 @@ internal static class ChargeLimitChecks
             Reject(0x505001,0x505001),"unsupported, mismatched and invalid firmware data blocked");
         var model=off;
         var packets=new System.Collections.Generic.List<string>();
-        var flex=new FlexController(()=>model,data=>{
+        int queries=0;
+        var flex=new FlexController(()=>{queries++;return model;},data=>{
             packets.Add(Convert.ToHexString(data));
             model=data[3]==6?model with {Start=data[0],Stop=data[1]}:model with {Enabled=data[0]==1};
         });
         check(flex.ApplyConfirmed(off,on)==on&&string.Join(",",packets)=="32500006,01000005","simulated thresholds before status");
+        check(queries==3,"one preflight, one interval check and one final readback");
         check(flex.ApplyConfirmed(on,off)==off&&packets[2]=="5F640006"&&packets[3]=="00000005","simulated exact restore");
         bool Refused(FlexController api,FlexPolicy expected,FlexPolicy desired)
         {

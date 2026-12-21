@@ -52,7 +52,7 @@ internal sealed partial class Dashboard
         {
             if(ticket==reportVersion)
             {
-                habits=null;ClearReportDays();
+                habits=null;refreshCharge?.Invoke();ClearReportDays();
                 refreshButton.Visibility=Visibility.Visible;
                 report.Text="本次未能整理用电记录，请点击刷新重试。";
             }

@@ -46,7 +46,7 @@ internal sealed partial class Dashboard
         {
             story.Children.Add(Text("这段时间没有电池记录",21,true));
             story.Children.Add(Text(persist?"运行期间会自动记录用电情况，可以换个日期看看。":"历史保存已暂停，可在设置中恢复。",14));
-            if(!persist)story.Children.Add(ButtonFor("打开设置",()=>tabs.SelectedIndex=3));
+            if(!persist)story.Children.Add(ButtonFor("打开设置",()=>tabs.SelectedIndex=4));
             return;
         }
         var t=Insights.Measure(data,result.Events);

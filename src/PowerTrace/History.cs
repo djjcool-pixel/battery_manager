@@ -20,6 +20,8 @@ internal sealed partial class History : IDisposable
             Run("PRAGMA journal_mode=WAL");
             Atomic(()=>Run("""
           CREATE TABLE IF NOT EXISTS profiles(sid TEXT PRIMARY KEY,label TEXT,rating REAL);
+          CREATE TABLE IF NOT EXISTS charge_modes(ts TEXT,sid TEXT,cap INTEGER,change TEXT);
+          CREATE INDEX IF NOT EXISTS charge_ts ON charge_modes(ts);
           CREATE TABLE IF NOT EXISTS notices(ts TEXT,kind TEXT,message TEXT);
           CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY,charged REAL,spent REAL,seconds REAL,online REAL);
           CREATE TABLE IF NOT EXISTS samples(ts TEXT NOT NULL, sid TEXT NOT NULL, sec REAL NOT NULL, ac INTEGER, pct INTEGER, charging INTEGER NOT NULL, watts REAL, cpu REAL, gap INTEGER NOT NULL);
@@ -67,13 +69,21 @@ internal sealed partial class History : IDisposable
         =>Atomic(()=>{Begin(id,at);Profile(id,label,rating);});
 
     private bool lostInterval;
-    internal void SaveReading(Sample current,string id,Sample? prior)
+    private (string Id,DateTime Day,int? Cap)? observed;
+    internal void SaveReading(Sample current,string id,Sample? prior,int? cap=null)
     {
         // Do not interpolate across a failed commit, even on an immediate retry.
         var row=lostInterval?current with {Gap=true}:current;
         lostInterval=true;
-        if(prior==null||row.Gap)Save(row,id);
-        else Atomic(()=>{Save(row,id);Accumulate(prior,row);});
+        var key=(id,current.Time.LocalDateTime.Date,cap);
+        bool mark=observed!=key&&(cap!=null||observed?.Cap!=null);
+        if(!mark&&(prior==null||row.Gap))Save(row,id);
+        else Atomic(()=>{
+            if(mark)SaveMode(row.Time,id,cap,"");
+            Save(row,id);
+            if(prior!=null&&!row.Gap)Accumulate(prior,row);
+        });
+        observed=key;
         lostInterval=false;
     }
 
@@ -123,14 +133,15 @@ internal sealed partial class History : IDisposable
     {
         checkpoint=null;
         var cutoff=DateTimeOffset.UtcNow.AddDays(-days).ToString("O");
-        Run("DELETE FROM notices WHERE ts<$0; DELETE FROM profiles WHERE sid IN (SELECT id FROM sessions WHERE started<$0); DELETE FROM daily WHERE day<$1;",cutoff,DateTime.UtcNow.AddDays(-180).ToString("yyyy-MM-dd"));
+        Run("DELETE FROM charge_modes WHERE ts<$0; DELETE FROM notices WHERE ts<$0; DELETE FROM profiles WHERE sid IN (SELECT id FROM sessions WHERE started<$0); DELETE FROM daily WHERE day<$1;",cutoff,DateTime.UtcNow.AddDays(-180).ToString("yyyy-MM-dd"));
         Run("DELETE FROM samples WHERE ts<$0; DELETE FROM events WHERE ts<$0; DELETE FROM sessions WHERE started<$0;",cutoff);
         Run("DELETE FROM health WHERE day<$0",DateTimeOffset.UtcNow.AddDays(-180).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
     });
     internal void Clear()=>Atomic(()=>
     {
         checkpoint=null;
-        Run("DELETE FROM daily; DELETE FROM profiles; DELETE FROM notices; DELETE FROM samples; DELETE FROM events; DELETE FROM health; DELETE FROM sessions;");
+        observed=null;
+        Run("DELETE FROM charge_modes; DELETE FROM daily; DELETE FROM profiles; DELETE FROM notices; DELETE FROM samples; DELETE FROM events; DELETE FROM health; DELETE FROM sessions;");
     });
     public void Dispose()=>db.Dispose();
 }

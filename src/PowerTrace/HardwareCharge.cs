@@ -56,13 +56,16 @@ internal sealed class ChargeController(Func<ChargePolicy?,string> run)
 {
     internal ChargePolicy Read()=>ChargePolicy.Parse(run(null))??throw new InvalidOperationException("厂商工具未返回可识别的充电策略。");
     // The UI must preview the exact pair and obtain consent before calling this.
-    internal void ApplyConfirmed(ChargePolicy previous,ChargePolicy target)
+    internal ChargePolicy ApplyConfirmed(ChargePolicy previous,ChargePolicy target,Action? beforeWrite=null)
     {
         if(!previous.Valid||!target.Valid)throw new ArgumentException("无效的充电策略。");
         if(Read()!=previous)throw new InvalidOperationException("设置已在别处更改，本次没有写入。");
-        if(target==previous)return;
+        if(target==previous)return previous;
+        beforeWrite?.Invoke();
         run(target);
-        if(Read()!=target)throw new InvalidOperationException("读回结果与目标不一致。");
+        var actual=Read();
+        if(actual!=target)throw new InvalidOperationException("读回结果与目标不一致。");
+        return actual;
     }
 }
 

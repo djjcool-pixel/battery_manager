@@ -24,11 +24,12 @@ internal sealed record FlexPolicy(bool Enabled,int Start,int Stop)
 // Legacy CLV0001 only. No arbitrary ACPI, EC or user-supplied command path.
 internal sealed class FlexController(Func<FlexPolicy> read,Action<byte[]> send)
 {
-    internal FlexPolicy ApplyConfirmed(FlexPolicy previous,FlexPolicy target)
+    internal FlexPolicy ApplyConfirmed(FlexPolicy previous,FlexPolicy target,Action? beforeWrite=null)
     {
         if(!previous.Valid||!target.Valid)throw new ArgumentException("不支持的充电范围。");
         if(read()!=previous)throw new InvalidOperationException("设置已变化，本次没有写入，请重新读取。");
         if(previous==target)return previous;
+        beforeWrite?.Invoke();
         if(previous.Start!=target.Start||previous.Stop!=target.Stop)
         {
             send(new byte[]{(byte)target.Start,(byte)target.Stop,0,6});
@@ -80,10 +81,10 @@ internal sealed class FlexBridge:IDisposable
         return FlexPolicy.Decode(result,value);
     }
 
-    internal FlexPolicy ApplyConfirmed(FlexPolicy previous,FlexPolicy target)
+    internal FlexPolicy ApplyConfirmed(FlexPolicy previous,FlexPolicy target,Action? beforeWrite=null)
     {
         var setter=Marshal.GetDelegateForFunctionPointer<SetValue>(NativeLibrary.GetExport(module,"SetDCHU_Data"));
-        return new FlexController(Read,bytes=>setter(0x76,bytes,bytes.Length)).ApplyConfirmed(previous,target);
+        return new FlexController(Read,bytes=>setter(0x76,bytes,bytes.Length)).ApplyConfirmed(previous,target,beforeWrite);
     }
 
     public void Dispose()=>NativeLibrary.Free(module);

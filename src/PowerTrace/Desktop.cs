@@ -121,7 +121,7 @@ internal sealed partial class Dashboard
         Toggle("低电量（20%）",prefs.Low,x=>prefs=prefs with{Low=x});
         Toggle("外接电源切换",prefs.Source,x=>prefs=prefs with{Source=x});
         Toggle("充电完成",prefs.Full,x=>prefs=prefs with{Full=x});
-        options.Children.Add(ButtonFor("设置到量和异常提醒",()=>tabs.SelectedIndex=3));
+        options.Children.Add(ButtonFor("设置到量和异常提醒",()=>tabs.SelectedIndex=4));
         options.Children.Add(Text("静音和夜间免打扰只关闭弹窗。已启用的提醒仍在这里显示。",13));
         BuildNoticeFeed(notifications);
     }
@@ -129,11 +129,12 @@ internal sealed partial class Dashboard
     {
         menu.Items.Insert(0,trayState);
         menu.Items.Add("历史与异常",null,(_,_)=>{Restore();tabs.SelectedItem=historyTab;});
-        menu.Items.Add("设置",null,(_,_)=>{Restore();tabs.SelectedIndex=3;});
+        menu.Items.Add("充电管理",null,(_,_)=>{Restore();tabs.SelectedIndex=3;});
+        menu.Items.Add("设置",null,(_,_)=>{Restore();tabs.SelectedIndex=4;});
         var toggle=menu.Items.Add("暂停保存历史",null,(_,_)=>{if(logging.IsEnabled)logging.IsChecked=!logging.IsChecked;});
         menu.Opening+=(_,_)=>{toggle.Enabled=logging.IsEnabled;toggle.Text=persist?"暂停保存历史":"恢复保存历史";};
         menu.Items.Add("今日用电报告",null,(_,_)=>{Restore();tabs.SelectedIndex=0;SelectReport(false);RefreshReport();});
-        tray.BalloonTipClicked+=(_,_)=>{Restore();tabs.SelectedIndex=4;};
+        tray.BalloonTipClicked+=(_,_)=>{Restore();tabs.SelectedIndex=5;};
     }
     private void UpdateTray(Sample x,bool warning)
     {

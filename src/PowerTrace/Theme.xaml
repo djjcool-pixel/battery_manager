@@ -13,7 +13,7 @@
             </Grid.ColumnDefinitions>
             <StackPanel Margin="0,16,14,0">
               <TextBlock Text="PowerTrace" FontSize="20" FontWeight="SemiBold" Margin="12,0,0,2"/>
-              <TextBlock Text="电源哨兵   ·   1.0 RC 2" Foreground="{DynamicResource C51565B}" FontSize="12" Margin="12,0,0,28"/>
+              <TextBlock Text="电源哨兵   ·   1.0 RC 4" Foreground="{DynamicResource C51565B}" FontSize="12" Margin="12,0,0,28"/>
               <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
             </StackPanel>
             <Border Grid.Column="1" Background="Transparent" Padding="0">
@@ -48,13 +48,14 @@
     </Setter>
   </Style>
   <Style TargetType="Button">
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="Background" Value="{DynamicResource CFFFFFF}"/>
     <Setter Property="Foreground" Value="{DynamicResource C191919}"/>
     <Setter Property="MinHeight" Value="34"/>
     <Setter Property="Template">
       <Setter.Value><ControlTemplate TargetType="Button">
         <Border x:Name="Face" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="{DynamicResource C22000000}">
-          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+          <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
         </Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
@@ -68,6 +69,42 @@
       <Trigger Property="Tag" Value="danger"><Setter Property="Foreground" Value="{DynamicResource CB42318}"/></Trigger>
       <Trigger Property="IsEnabled" Value="False"><Setter Property="Background" Value="{DynamicResource CF4F4F4}"/><Setter Property="Foreground" Value="{DynamicResource C757575}"/></Trigger>
     </Style.Triggers>
+  </Style>
+  <Style x:Key="ChargeChoice" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource C191919}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border Name="Tile" CornerRadius="8" Padding="14,13" BorderThickness="1.5"
+                  Background="{DynamicResource CFFFFFF}" BorderBrush="{DynamicResource C16000000}">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border CornerRadius="9" Background="{DynamicResource C09000000}" Width="37" Height="37" VerticalAlignment="Top" Margin="0,1,12,0">
+                <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20"
+                           VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource IconInk}"/>
+              </Border>
+              <StackPanel Grid.Column="1">
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" Text="{Binding RelativeSource={RelativeSource TemplatedParent},Path=(AutomationProperties.ItemStatus)}"
+                             FontSize="12" Foreground="{DynamicResource IconInk}" VerticalAlignment="Center"/>
+                  <TextBlock Text="{TemplateBinding Content}" FontSize="16" FontWeight="SemiBold"/>
+                </DockPanel>
+                <TextBlock Margin="0,5,0,0" FontSize="13" TextWrapping="Wrap" Foreground="{DynamicResource C51565B}"
+                           Text="{Binding RelativeSource={RelativeSource TemplatedParent},Path=(AutomationProperties.HelpText)}"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="AutomationProperties.ItemStatus" Value="使用中">
+              <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource IconInk}"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AcInk}"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tile" Property="Opacity" Value=".68"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource C191919}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
   </Style>
   <Style TargetType="TextBox">
     <Setter Property="Foreground" Value="{DynamicResource C191919}"/>
@@ -106,6 +143,7 @@
                           <TextBlock Text="{Binding}" FontSize="13" HorizontalAlignment="Center" Margin="0,8" Foreground="{DynamicResource C51565B}"/>
                         </DataTemplate>
                         <Style TargetType="Button">
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
                           <Setter Property="Foreground" Value="{DynamicResource C191919}"/>
                           <Setter Property="Template">
                             <Setter.Value>

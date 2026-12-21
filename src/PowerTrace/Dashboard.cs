@@ -68,7 +68,7 @@ internal sealed partial class Dashboard : Window
 
     private readonly Func<double,bool,(Sample Sample,List<Battery> Batteries)> readPower;
 
-    internal Dashboard(Func<double,bool,(Sample Sample,List<Battery> Batteries)>? reader=null)
+    internal Dashboard(Func<double,bool,(Sample Sample,List<Battery> Batteries)>? reader=null,ChargeDevice? testCharge=null)
     {
         allowChargeStartup=reader==null;
         readPower=reader??WindowsPower.Read;
@@ -120,8 +120,6 @@ internal sealed partial class Dashboard : Window
         overview.Children.Add(estimate);
         overview.Children.Add(chargeHome);
         BuildReports(overview);
-        var row=new WrapPanel();row.Children.Add(ButtonFor("查看用电历史",()=>tabs.SelectedItem=historyTab));
-        row.Children.Add(ButtonFor("查看电池健康",()=>tabs.SelectedIndex=1));overview.Children.Add(row);
         var trend=MoreInfo(overview,"最近 5 分钟的供电曲线");
         trend.Children.Add(Text("悬停或使用左右方向键查看读数。净功率中线为 0 W，空白表示暂无连续数据。",12));
         chart.Background=Surface("FFFFFF",SystemColors.ControlBrush);
@@ -178,6 +176,9 @@ internal sealed partial class Dashboard : Window
 
         BuildArchive(diagnosisRoot);
         BuildSupply(overview);
+        var charging=Page("充电");
+        charging.Children.Add(Text("充电管理",29,true));
+        AddChargeLimit(charging,testCharge);
         var settings=Page("设置");
         settings.Children.Add(Text("设置",26,true));
         var settingsRoot=settings;
@@ -252,7 +253,7 @@ internal sealed partial class Dashboard : Window
             catch(Exception ex){if(!exiting)WarnStorage(History.ExplainFailure(ex));}
             finally{retrying=false;}
         }));
-        AddChargeLimit(Section(settingsRoot,"智能充电管理"));
+        settingsRoot.Children.Add(ButtonFor("管理充电模式与上限",()=>tabs.SelectedIndex=3));
         settings=Section(settingsRoot,"电量与供电提醒");
         var notify=new CheckBox{Content="发现供电异常时提醒",IsChecked=alerts,Margin=new Thickness(0,0,0,4)};
         notify.Checked+=(_,_)=>{alerts=true;SavePreferences();};notify.Unchecked+=(_,_)=>{alerts=false;SavePreferences();};settings.Children.Add(notify);
@@ -275,7 +276,7 @@ internal sealed partial class Dashboard : Window
         thresholdPanel.Children.Add(thresholdRow);thresholdPanel.Children.Add(thresholdState);
         thresholdPanel.SetBinding(VisibilityProperty,new System.Windows.Data.Binding("IsChecked"){Source=reminder,Converter=new BooleanToVisibilityConverter()});
         settings.Children.Add(thresholdPanel);
-        settings.Children.Add(ButtonFor("管理其他通知",()=>tabs.SelectedIndex=4));
+        settings.Children.Add(ButtonFor("管理其他通知",()=>tabs.SelectedIndex=5));
         settings.Children.Add(ButtonFor("了解 Windows 智能充电",()=>Open("https://support.microsoft.com/en-us/windows/experience/power-battery/use-smart-charging-in-windows")));
         management.Children.Add(Text("清除后将移除本机用电记录、健康趋势、诊断和通知，无法撤销。",13));
         management.Children.Add(clearHistory);
@@ -295,7 +296,7 @@ internal sealed partial class Dashboard : Window
         menu.Items.Add("退出",null,(_,_)=>Dispatcher.Invoke(()=>{if(chargeBusy){MessageBox.Show("正在核对充电策略，请稍后退出。");return;}exiting=true;Close();}));
         tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(Restore);
         timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
-        tabs.SelectionChanged+=(_,e)=>{if(e.OriginalSource!=tabs||!IsLoaded)return;if(tabs.SelectedIndex==0)RefreshReport();if(tabs.SelectedIndex is 1 or 3)ShowHealthHistory();};
+        tabs.SelectionChanged+=(_,e)=>{if(e.OriginalSource!=tabs||!IsLoaded)return;if(tabs.SelectedIndex is 0 or 3)RefreshReport();if(tabs.SelectedIndex is 1 or 4)ShowHealthHistory();};
         timer.Tick+=async (_,_)=>await SampleNow();
         IsVisibleChanged+=(_,_)=>ChangeInterval();
         StateChanged+=(_,_)=>ChangeInterval();
@@ -360,14 +361,34 @@ internal sealed partial class Dashboard : Window
                 double font=compact?15:20;
                 if(value.FontSize!=font)value.FontSize=font;
             };
-            Children.Add(new Border{Background=owner.Surface("FFFFFF",SystemColors.ControlBrush),BorderBrush=owner.Surface("E4E4E4",SystemColors.WindowFrameBrush),BorderThickness=new Thickness(1),Margin=new Thickness(0,0,6,0),CornerRadius=new CornerRadius(5),Child=panel});
+            int index=Children.Count;
+            string action=index switch{0=>"用电历史",1=>"管理充电",_=>"电池健康"};
+            var target=ButtonFor(action,()=>owner.tabs.SelectedIndex=index switch{0=>2,1=>3,_=>1});
+            target.Margin=new Thickness(index==0?0:4,0,index==2?0:4,0);
+            target.Padding=new Thickness(0);
+            target.HorizontalAlignment=target.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            target.VerticalContentAlignment=VerticalAlignment.Stretch;
+            var footer=new DockPanel{Margin=new Thickness(0,5,2,0)};
+            var arrow=Text("\uE76C",11);
+            arrow.FontFamily=icon.FontFamily;
+            arrow.VerticalAlignment=VerticalAlignment.Center;
+            DockPanel.SetDock(arrow,Dock.Right);
+            footer.Children.Add(arrow);
+            var link=Text(action,13);
+            if(!SystemParameters.HighContrast)link.SetResourceReference(ForegroundProperty,"IconInk");
+            footer.Children.Add(link);
+            panel.Children.Add(footer);
+            target.Content=panel;
+            target.ToolTip=action;
+            AutomationProperties.SetName(target,action);
+            Children.Add(target);
         }
     }
     private StackPanel Page(string name)
     {
         var p=new StackPanel{Margin=new Thickness(16,14,14,16)};
         System.Windows.Documents.TextElement.SetForeground(p,Foreground);
-        tabs.Items.Add(new TabItem{Header=name,Tag=name switch{"概览"=>"\uE80F","健康"=>"\uEB51","历史"=>"\uE81C","通知"=>"\uEA8F",_=>"\uE713"},Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}});
+        tabs.Items.Add(new TabItem{Header=name,Tag=name switch{"概览"=>"\uE80F","健康"=>"\uEB51","充电"=>"\uE945","历史"=>"\uE81C","通知"=>"\uEA8F",_=>"\uE713"},Content=new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}});
         return p;
     }
     private static TextBlock Text(string value,double size,bool strong=false)=>new(){Text=value,FontSize=size,
@@ -446,14 +467,14 @@ internal sealed partial class Dashboard : Window
             var days=Retention;
             await store.Query(()=>{history.Prune(days);return true;});
             lastClean=day;
-            if(!exiting&&tabs.SelectedIndex is 1 or 3)ShowHealthHistory();
+            if(!exiting&&tabs.SelectedIndex is 1 or 4)ShowHealthHistory();
         }
         catch(Exception ex){WarnStorage("历史清理失败，将重试 · "+History.ExplainFailure(ex));}
         finally{pruning=false;}
     }
     private void MarkStale()
     {
-        stale=true; generation++; gap=true;
+        stale=true; stopFlow?.Invoke(); generation++; gap=true;
         headline.Text="数据已过期"; summary.Text="未能及时取得 Windows 数据";
         advice.Text="正在等待设备响应，暂不判断供电方向。";
         status.Text=power.Text=batteryInfo.Text=((TextBlock)summary.Tag).Text="等待读取";
@@ -473,7 +494,7 @@ internal sealed partial class Dashboard : Window
         Show();
         if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
         Activate();
-        if(tabs.SelectedIndex==0)RefreshReport();
+        if(tabs.SelectedIndex is 0 or 3)RefreshReport();
         if(!busy&&(samples.Count==0||clock.Elapsed.TotalSeconds-samples[^1].Seconds>=5))_=SampleNow();
     }
     private void OnClose(object? sender,CancelEventArgs e)
@@ -482,6 +503,8 @@ internal sealed partial class Dashboard : Window
         e.Cancel=true;Hide();
     }
     internal string DisplayedPower=>power.Text;
+    private int? observedLimit;
+    private Action? stopFlow;
     private bool ForegroundMode=>IsVisible && WindowState!=WindowState.Minimized;
     private void ChangeInterval()
     {
@@ -489,9 +512,9 @@ internal sealed partial class Dashboard : Window
         if(!ForegroundMode)ReleaseRange();
         else if(IsLoaded)
         {
-            if(tabs.SelectedIndex==0)RefreshReport();
+            if(tabs.SelectedIndex is 0 or 3)RefreshReport();
             if(tabs.SelectedItem==historyTab&&archive==null)LoadArchive();
-            if(tabs.SelectedIndex is 1 or 3)ShowHealthHistory();
+            if(tabs.SelectedIndex is 1 or 4)ShowHealthHistory();
             if(noticeRows.IsVisible)ReadNotices();
             if(eventsDirty)RenderEvents();
             if(samples.Count>0&&!stale&&lastAc==samples[^1].Ac)
@@ -589,12 +612,13 @@ internal sealed partial class Dashboard : Window
                 Insights.Predict(samples,batteries,100,habits,since,out var expected);
                 forecastAudit.Start(expected);
             }
-            Write(()=>history!.SaveReading(x,id,consecutive?previous:null));
+            var limit=chargeBusy?null:observedLimit;
+            Write(()=>history!.SaveReading(x,id,consecutive?previous:null,limit));
             if(x.Time-lastHealthRead>TimeSpan.FromMinutes(ForegroundMode?2:15))
             {
-                var snapshot=batteries;lastHealthRead=x.Time;Write(()=>history?.SaveHealth(snapshot,x.Time));if(ForegroundMode&&tabs.SelectedIndex is 1 or 3)ShowHealthHistory();
+                var snapshot=batteries;lastHealthRead=x.Time;Write(()=>history?.SaveHealth(snapshot,x.Time));if(ForegroundMode&&tabs.SelectedIndex is 1 or 4)ShowHealthHistory();
             }
-            if(ForegroundMode&&tabs.SelectedIndex==0)RefreshReport();
+            if(ForegroundMode&&tabs.SelectedIndex is 0 or 3)RefreshReport();
             Refresh();
         }
         catch(Exception){if(!exiting)MarkStale();}

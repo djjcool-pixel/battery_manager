@@ -71,6 +71,7 @@ internal sealed partial class Habits(DateTime today)
         foreach(var (key,b) in hours)next.hours[key]=b.Copy();
         foreach(var (key,seconds) in usage)next.usage[key]=seconds;
         Timeline.CopyTo(next.Timeline,0);
+        next.Effects=Effects.Copy();
         meters.CopyTo(next.meters,0);
         return next;
     }
@@ -253,6 +254,8 @@ internal sealed partial class History
         var last=checkpoint;
         if(last==null||last.Today!=today||last.Start!=start||last.Version!=version||last.AsOf>now)last=null;
         var result=last?.Report.Copy()??new Habits(today);
+        var limits=Limits(new DateTimeOffset(today.AddDays(-6)).ToUniversalTime(),now,result);
+        LimitMark? limit=null;
         Sample? prev=last?.Sample;
         string? id=last?.Id;
         c.Parameters.AddWithValue("$from",(prev?.Time??start).ToUniversalTime().ToString("O"));
@@ -273,7 +276,16 @@ internal sealed partial class History
             if(prev!=null&&key==id&&s.Seconds>prev.Seconds&&Math.Abs((s.Time-prev.Time).TotalSeconds-(s.Seconds-prev.Seconds))<3)
             {
                 while(edges.TryPeek(out var at)&&at<=prev.Time)edges.Dequeue();
-                if(edges.Count==0||edges.Peek()>s.Time)result.Add(prev,s);
+                if(edges.Count==0||edges.Peek()>s.Time)
+                {
+                    result.Add(prev,s);
+                    if(prev.Time.LocalDateTime.Date>=today.AddDays(-6))
+                    {
+                        while(limits.TryPeek(out var mark)&&mark.Time<=prev.Time)limit=limits.Dequeue();
+                        bool stable=limit?.Id==key&&(!limits.TryPeek(out var next)||next.Time>s.Time);
+                        result.Effects.Observe(prev,s,stable?limit?.Cap:null);
+                    }
+                }
             }
             prev=s;id=key;
         }

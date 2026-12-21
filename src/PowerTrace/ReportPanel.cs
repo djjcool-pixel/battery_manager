@@ -22,7 +22,7 @@ internal sealed partial class Dashboard
     private void BuildReports(StackPanel overview)
     {
         var panel=new StackPanel();
-        var bar=new WrapPanel();
+        var bar=new DockPanel{Margin=new Thickness(0,0,0,5)};
         todayButton=ButtonFor("今日报告",()=>SelectReport(false));
         weekButton=ButtonFor("过去 7 天",()=>SelectReport(true));
         refreshButton=ButtonFor("刷新报告",()=>{
@@ -30,8 +30,13 @@ internal sealed partial class Dashboard
             updated=default;
             RefreshReport();
         });
-        foreach(var button in new[]{todayButton,weekButton,refreshButton})bar.Children.Add(button);
-        reportStamp.Margin=new Thickness(4,8,0,6);
+        refreshButton.Margin=new Thickness(8,0,0,8);
+        DockPanel.SetDock(refreshButton,Dock.Right);
+        bar.Children.Add(refreshButton);
+        bar.Children.Add(todayButton);
+        bar.Children.Add(weekButton);
+        reportStamp.HorizontalAlignment=HorizontalAlignment.Right;
+        reportStamp.Margin=new Thickness(0,8,0,6);
         bar.Children.Add(reportStamp);
         panel.Children.Add(bar);
         panel.Children.Add(reportLead);

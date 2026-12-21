@@ -7,20 +7,27 @@ namespace PowerTrace;
 
 internal sealed record ChargeAdvice(ChargePolicy Target,string Reason,bool Ready)
 {
+    internal string Details {get;init;}="";
     internal static ChargeAdvice From(Habits? habits)=>Analyze(habits?.Week()??Array.Empty<Habits.Daily>());
     internal static ChargeAdvice Analyze(Habits.Daily[] week)
     {
         var days=week.Where(d=>d.Duration>=1800).ToArray();
         double total=days.Sum(d=>d.Duration);
+        string evidence=$"此前 7 天中，记录满 30 分钟的有 {days.Length} 天，共 {Habits.Daily.Time(total)}。";
         if(days.Length<3||total<6*3600)
-            return new(new("Custom",50,80),"还在了解你的用电习惯，暂用 50%–80% 作为均衡建议。",false);
+            return new(new("Custom",50,80),"还在了解你的用电习惯，暂用 50%–80% 作为均衡建议。",false){Details=evidence+"至少需要 3 天且累计 6 小时。记录不足时不会自动调节。"};
         double share=days.Sum(d=>d.Plugged)/total;
         int longDays=days.Count(d=>d.Battery>=5400);
         var target=share>=.95&&longDays==0?new ChargePolicy("Custom",50,60):
             share<.60||longDays>=2?new("Custom",70,90):new("Custom",50,80);
         string reason=$"过去一周有 {days.Length} 天可参考，接电占 {share:P0}。"+
             (longDays>=2?$"其中 {longDays} 天使用电池至少 90 分钟。":"");
-        return new(target,reason,true);
+        string rule=target.Stop switch{
+            60=>"接电占比至少 95%，没有长时间使用电池的日子，适合长期接电。",
+            90=>share<.60?"接电占比低于 60%，预留更多外出电量。":"至少两天长时间使用电池，预留更多外出电量。",
+            _=>"接电和移动使用交替，兼顾续航与养护。"};
+        return new(target,reason,true){Details=evidence+$"接电占 {share:P1}，有 {longDays} 天用电池满 90 分钟。"+
+            rule+$"建议 {target.Start}%–{target.Stop}%。智能均衡仅在接电且空闲时调整，两次至少间隔 24 小时。"};
     }
 }
 
@@ -64,16 +71,27 @@ internal sealed class ChargeJournal(string file)
         }
         File.Move(file+".tmp",file,true);
     }
-    internal ChargePlan Change(ChargePlan from,ChargePlan to,Func<ChargePolicy> read,Action<ChargePolicy,ChargePolicy> apply)
+    // Each adapter owns preflight and readback in one hardware session.
+    internal ChargePlan Change(ChargePlan from,ChargePlan to,Func<ChargePolicy,ChargePolicy,Action,ChargePolicy> apply)
     {
-        if(read()!=from.Expected)throw new InvalidOperationException("其他工具已更改充电策略，自动管理已暂停。");
-        if(from.Expected!=to.Expected)
-        {
-            Save(to with {Pending=true});
-            apply(from.Expected,to.Expected);
-            if(read()!=to.Expected)throw new InvalidOperationException("写入后的充电策略与目标不符。");
-        }
+        var actual=apply(from.Expected,to.Expected,()=>Save(to with {Pending=true}));
+        if(actual!=to.Expected)throw new InvalidOperationException("写入后的充电策略与目标不符。");
         Save(to);
         return to;
+    }
+}
+
+// Use the existing power sample cadence. No input hooks or extra timers.
+internal static class ChargingIdle
+{
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct LastInput { public uint Size,Time; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInput info);
+    internal static bool Quiet(uint now,uint last)=>unchecked(now-last) is >=60000 and <0x80000000;
+    internal static bool Ready()
+    {
+        var info=new LastInput{Size=(uint)System.Runtime.InteropServices.Marshal.SizeOf<LastInput>()};
+        return GetLastInputInfo(ref info)&&Quiet(unchecked((uint)Environment.TickCount),info.Time);
     }
 }

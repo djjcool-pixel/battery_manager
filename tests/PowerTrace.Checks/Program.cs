@@ -182,7 +182,7 @@ internal static class Checks
                 var w=-10-Math.Floor(seconds/5);
                 return (sample with {NetW=w},new(){pack[0] with {NetW=w}});
             }
-            var w=new Dashboard(args.Contains("--phases")?PhaseSample:simulate?ForecastChecks.Simulate:null)
+            var w=new Dashboard(args.Contains("--phases")?PhaseSample:simulate?ForecastChecks.Simulate:null,NoticeChecks.Simulated?NoticeChecks.Fake:null)
             {
                 Title="PowerTrace · Beta 2 QA"+(args.Contains("--plugged-demo")?" · 接电示例":simulate?" · 模拟放电":args.Contains("--health-demo")?" · 模拟历史":"")
             };

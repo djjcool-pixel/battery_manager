@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace PowerTrace;
 
-internal static class NoticeChecks
+internal static partial class NoticeChecks
 {
     internal static void Seed(History db)
     {
@@ -77,34 +77,39 @@ internal static class NoticeChecks
         editor.Text="17";
         if(duration.Text!="17")throw new Exception("Custom duration did not reach combo box");
         Console.WriteLine("PASS custom duration entry in advanced history");
-        var settings=tabs.Items.OfType<TabItem>().Single(t=>Equals(t.Header,"设置"));
-        tabs.SelectedItem=settings;
+        var charging=tabs.Items.OfType<TabItem>().Single(t=>Equals(t.Header,"充电"));
+        tabs.SelectedItem=charging;
         await Task.Delay(150);
-        settings.UpdateLayout();
-        var chargeStatus=Children<TextBlock>(settings).Single(x=>System.Windows.Automation.AutomationProperties.GetName(x)=="硬件充电上限状态");
-        if(!chargeStatus.IsVisible||chargeStatus.Text.Length==0||Children<Button>(settings).Any(x=>Equals(x.Content,"预览限充设置")&&x.IsVisible))
+        charging.UpdateLayout();
+        var chargeStatus=Children<TextBlock>(charging).Single(x=>System.Windows.Automation.AutomationProperties.GetName(x)=="硬件充电上限状态");
+        if(!chargeStatus.IsVisible||chargeStatus.Text.Length==0||Children<Button>(charging).Any(x=>Equals(x.Content,"预览限充设置")&&x.IsVisible))
             throw new Exception("Charge policy controls visible without hardware read");
-        if(ChargePlatform.Detect().Maker.Contains("HASEE",StringComparison.OrdinalIgnoreCase)&&
-           (!chargeStatus.Text.Contains("FlexiCharger")||Children<Button>(settings).Any(x=>Equals(x.Content,"读取充电策略"))!=ChargePlatform.Detect().HaseeFlex))
+        if(!Simulated&&ChargePlatform.Detect().Maker.Contains("HASEE",StringComparison.OrdinalIgnoreCase)&&
+           (!chargeStatus.Text.Contains("FlexiCharger")||Children<Button>(charging).Any(x=>Equals(x.Content,"读取充电策略"))!=ChargePlatform.Detect().HaseeFlex))
             throw new Exception("Unexpected vendor capability");
         Console.WriteLine("PASS hardware status visible and charging edits gated");
-        if(Environment.GetCommandLineArgs().Contains("--verify-flex-read"))
+        if(Simulated||Environment.GetCommandLineArgs().Contains("--verify-flex-read"))
         {
-            var read=Children<Button>(settings).Single(x=>Equals(x.Content,"读取充电策略"));
-            if(!ChargePlatform.Detect().HaseeFlex||!read.IsVisible)throw new Exception("No Hasee reader");
+            var read=Children<Button>(charging).Single(x=>Equals(x.Content,"读取充电策略"));
+            if((!Simulated&&!ChargePlatform.Detect().HaseeFlex)||!read.IsVisible)throw new Exception("No Hasee reader");
             read.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<100&&!read.IsEnabled;i++)await Task.Delay(50);
-            settings.UpdateLayout();
-            if(!read.IsEnabled||!Children<Button>(settings).Any(x=>Equals(x.Content,"自定义")&&x.IsVisible))
+            charging.UpdateLayout();
+            if(!read.IsEnabled||!Children<Button>(charging).Any(x=>Equals(x.Content,"自定义")&&x.IsVisible))
                 throw new Exception("No hardware response: "+chargeStatus.Text);
-            Console.WriteLine("PASS hardware read in settings: "+chargeStatus.Text);
+            Console.WriteLine("PASS hardware read in charging: "+chargeStatus.Text);
             foreach(var name in new[]{"电池养护","智能均衡","外出准备","自定义"})
-                if(!Children<Button>(settings).Single(b=>Equals(b.Content,name)).IsVisible)throw new Exception("Missing "+name);
-            Children<Button>(settings).Single(b=>Equals(b.Content,"自定义")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            settings.UpdateLayout();
-            if(!Children<Button>(settings).Single(b=>Equals(b.Content,"预览限充设置")).IsVisible)throw new Exception("Missing custom editor");
+                if(!Children<Button>(charging).Single(b=>Equals(b.Content,name)).IsVisible)throw new Exception("Missing "+name);
+            Children<Button>(charging).Single(b=>Equals(b.Content,"自定义")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            charging.UpdateLayout();
+            if(!Children<Button>(charging).Single(b=>Equals(b.Content,"预览限充设置")).IsVisible)throw new Exception("Missing custom editor");
             Console.WriteLine("PASS four modes and custom charge editor");
         }
+        if(Simulated){await VerifySwitch(tabs,charging);tabs.SelectedIndex=0;await Task.Delay(150);Capture(tabs,"overview");}
+        var settings=tabs.Items.OfType<TabItem>().Single(t=>Equals(t.Header,"设置"));
+        tabs.SelectedItem=settings;
+        await Task.Delay(100);
+        settings.UpdateLayout();
         var picker=Children<ComboBox>(settings).Single(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="应用主题");
         if(!picker.IsVisible||picker.SelectedItem==null)throw new Exception("Missing theme");
         foreach(var name in new[]{"深色","浅色"})
@@ -119,6 +124,12 @@ internal static class NoticeChecks
                    (box.Template.FindName("State",box) as TextBlock)?.Text!=(box.IsChecked==true?"开":"关"))
                     throw new Exception("Incorrect toggle state");
             }
+        }
+        if(Simulated)
+        {
+            tabs.SelectedItem=charging;
+            await Task.Delay(100);
+            Capture(tabs,"light");
         }
         Console.WriteLine("PASS isolated theme switching and toggle state");
         var health=tabs.Items.OfType<TabItem>().Single(t=>Equals(t.Header,"健康"));
