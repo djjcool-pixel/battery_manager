@@ -27,6 +27,7 @@ internal sealed partial class Dashboard
     private void ResetReport()
     {
         reportVersion++;habits=null;updated=default;selectedReview=null;
+        refreshCharge?.Invoke();
         ClearReportDays();
         report.Text=history==null?"本地数据库不可用。":persist?"正在整理本地记录…":"已暂停保存。恢复后将继续分析本地记录。";
     }
@@ -44,6 +45,7 @@ internal sealed partial class Dashboard
             var result=await store.Query(()=>history.Learn(now.Date));
             if(ticket!=reportVersion||exiting)return;
             habits=result;
+            refreshCharge?.Invoke();
             DisplayReport();
         }
         catch(Exception)

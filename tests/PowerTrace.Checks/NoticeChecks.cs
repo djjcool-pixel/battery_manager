@@ -81,6 +81,30 @@ internal static class NoticeChecks
         tabs.SelectedItem=settings;
         await Task.Delay(150);
         settings.UpdateLayout();
+        var chargeStatus=Children<TextBlock>(settings).Single(x=>System.Windows.Automation.AutomationProperties.GetName(x)=="硬件充电上限状态");
+        if(!chargeStatus.IsVisible||chargeStatus.Text.Length==0||Children<Button>(settings).Any(x=>Equals(x.Content,"预览限充设置")&&x.IsVisible))
+            throw new Exception("Charge policy controls visible without hardware read");
+        if(ChargePlatform.Detect().Maker.Contains("HASEE",StringComparison.OrdinalIgnoreCase)&&
+           (!chargeStatus.Text.Contains("FlexiCharger")||Children<Button>(settings).Any(x=>Equals(x.Content,"读取充电策略"))!=ChargePlatform.Detect().HaseeFlex))
+            throw new Exception("Unexpected vendor capability");
+        Console.WriteLine("PASS hardware status visible and charging edits gated");
+        if(Environment.GetCommandLineArgs().Contains("--verify-flex-read"))
+        {
+            var read=Children<Button>(settings).Single(x=>Equals(x.Content,"读取充电策略"));
+            if(!ChargePlatform.Detect().HaseeFlex||!read.IsVisible)throw new Exception("No Hasee reader");
+            read.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<100&&!read.IsEnabled;i++)await Task.Delay(50);
+            settings.UpdateLayout();
+            if(!read.IsEnabled||!Children<Button>(settings).Any(x=>Equals(x.Content,"自定义")&&x.IsVisible))
+                throw new Exception("No hardware response: "+chargeStatus.Text);
+            Console.WriteLine("PASS hardware read in settings: "+chargeStatus.Text);
+            foreach(var name in new[]{"电池养护","智能均衡","外出准备","自定义"})
+                if(!Children<Button>(settings).Single(b=>Equals(b.Content,name)).IsVisible)throw new Exception("Missing "+name);
+            Children<Button>(settings).Single(b=>Equals(b.Content,"自定义")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            settings.UpdateLayout();
+            if(!Children<Button>(settings).Single(b=>Equals(b.Content,"预览限充设置")).IsVisible)throw new Exception("Missing custom editor");
+            Console.WriteLine("PASS four modes and custom charge editor");
+        }
         var picker=Children<ComboBox>(settings).Single(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="应用主题");
         if(!picker.IsVisible||picker.SelectedItem==null)throw new Exception("Missing theme");
         foreach(var name in new[]{"深色","浅色"})

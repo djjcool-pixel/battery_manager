@@ -214,7 +214,8 @@ internal sealed partial class Dashboard
                 Filter=$"{kind} (*.{ext})|*.{ext}",OverwritePrompt=false};
             if(picker.ShowDialog(modal)!=true)return;
             string path=picker.FileName;
-            if(string.Equals(Path.GetFullPath(path),Path.GetFullPath(PreferencesPath),StringComparison.OrdinalIgnoreCase))
+            if(string.Equals(Path.GetFullPath(path),Path.GetFullPath(PreferencesPath),StringComparison.OrdinalIgnoreCase)||
+               string.Equals(Path.GetFullPath(path),Path.GetFullPath(PlanPath),StringComparison.OrdinalIgnoreCase))
             {state.Text="这是应用偏好文件，请选择其他位置。";return;}
             if(!string.Equals(Path.GetExtension(path),"."+ext,StringComparison.OrdinalIgnoreCase))
             {state.Text=$"请使用 .{ext} 扩展名。";return;}

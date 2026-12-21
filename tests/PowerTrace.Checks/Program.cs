@@ -36,6 +36,17 @@ internal static class Checks
     static void Main(string[] args)
     {
         History.Folder=Path.Combine(Path.GetTempPath(),"PowerTrace-QA-"+Guid.NewGuid().ToString("N"));
+        if(args.SequenceEqual(new[]{"--check-release"}))
+        {
+            Console.WriteLine(OfficialRelease.Current+" newer="+(OfficialRelease.Check().GetAwaiter().GetResult()?.Tag??"none"));
+            return;
+        }
+        if(args.SequenceEqual(new[]{"--flex-read"}))
+        {
+            using var bridge=new FlexBridge();
+            Console.WriteLine(bridge.Read().Label);
+            return;
+        }
         if(args.Length==2&&args[0]=="--signal-test"&&Guid.TryParseExact(args[1],"N",out var session))
         {
             Program.Run(Array.Empty<string>(),@"Local\PowerTrace.QA."+session.ToString("N"),(app,_)=>app.Shutdown(2));
@@ -198,6 +209,8 @@ internal static class Checks
         WeeklyChecks.Run(Require);
         HealthChecks.Run(Require);
         ForecastChecks.Run(Require);
+        ChargeLimitChecks.Run(Require);
+        PlanChecks.Run(Require);
         MatchChecks.Run(Require);
         LoginChecks.Run(Require);
         NoticeChecks.Run(Require);

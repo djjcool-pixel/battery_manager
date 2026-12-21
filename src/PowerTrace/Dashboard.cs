@@ -70,6 +70,7 @@ internal sealed partial class Dashboard : Window
 
     internal Dashboard(Func<double,bool,(Sample Sample,List<Battery> Batteries)>? reader=null)
     {
+        allowChargeStartup=reader==null;
         readPower=reader??WindowsPower.Read;
         Title="PowerTrace · 电源哨兵";Width=Math.Min(1160,SystemParameters.WorkArea.Width);Height=850;MinWidth=760;MinHeight=550;
         MaxHeight=SystemParameters.WorkArea.Height;
@@ -117,6 +118,7 @@ internal sealed partial class Dashboard : Window
         var powerHint=Text("电池净功率只反映充放电，无法测量适配器输出。",13);
         overview.Children.Add(powerHint);
         overview.Children.Add(estimate);
+        overview.Children.Add(chargeHome);
         BuildReports(overview);
         var row=new WrapPanel();row.Children.Add(ButtonFor("查看用电历史",()=>tabs.SelectedItem=historyTab));
         row.Children.Add(ButtonFor("查看电池健康",()=>tabs.SelectedIndex=1));overview.Children.Add(row);
@@ -250,6 +252,7 @@ internal sealed partial class Dashboard : Window
             catch(Exception ex){if(!exiting)WarnStorage(History.ExplainFailure(ex));}
             finally{retrying=false;}
         }));
+        AddChargeLimit(Section(settingsRoot,"智能充电管理"));
         settings=Section(settingsRoot,"电量与供电提醒");
         var notify=new CheckBox{Content="发现供电异常时提醒",IsChecked=alerts,Margin=new Thickness(0,0,0,4)};
         notify.Checked+=(_,_)=>{alerts=true;SavePreferences();};notify.Unchecked+=(_,_)=>{alerts=false;SavePreferences();};settings.Children.Add(notify);
@@ -281,6 +284,7 @@ internal sealed partial class Dashboard : Window
         settings.Children.Add(ButtonFor("打开 Windows 电源和电池设置",()=>Open("ms-settings:powersleep")));
         settings.Children.Add(ButtonFor("打开传统电源选项",()=>Open("control.exe","/name Microsoft.PowerOptions")));
         AddPowerTimeouts(settings);
+        BuildUpdates(settingsRoot);
         settingsRoot.Children.Add(managementHost);
         past.Background=Surface("FFFFFF",SystemColors.ControlBrush);
         past.Foreground=Foreground;
@@ -288,7 +292,7 @@ internal sealed partial class Dashboard : Window
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 PowerTrace",null,(_,_)=>Dispatcher.Invoke(Restore));
         SetupTray(menu);
-        menu.Items.Add("退出",null,(_,_)=>Dispatcher.Invoke(()=>{exiting=true;Close();}));
+        menu.Items.Add("退出",null,(_,_)=>Dispatcher.Invoke(()=>{if(chargeBusy){MessageBox.Show("正在核对充电策略，请稍后退出。");return;}exiting=true;Close();}));
         tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(Restore);
         timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
         tabs.SelectionChanged+=(_,e)=>{if(e.OriginalSource!=tabs||!IsLoaded)return;if(tabs.SelectedIndex==0)RefreshReport();if(tabs.SelectedIndex is 1 or 3)ShowHealthHistory();};
@@ -629,6 +633,7 @@ internal sealed partial class Dashboard : Window
             string tip="PowerTrace · "+sourceLabel+" · "+net;
             if(tray.Text!=tip)tray.Text=tip;
             UpdateInsights(x,finding);
+            tickCharge?.Invoke(x);
             if(captureStart>=0&&clock.Elapsed.TotalSeconds-captureStart>=deadline.Interval.TotalSeconds)Finish();
         }
         if(!ForegroundMode)return;

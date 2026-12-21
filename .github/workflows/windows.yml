@@ -31,12 +31,12 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Smoke test failed: $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerTrace-win-x64-preview
+          name: PowerTrace-win-x64-rc2
           path: out/PowerTrace/
           if-no-files-found: error
 
-  rc1:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/powertrace-rc1' && github.event.created && github.repository == 'djjcool-pixel/battery_manager'
+  rc2:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/powertrace-rc2' && github.event.created && github.repository == 'djjcool-pixel/battery_manager'
     needs: verify
     runs-on: windows-latest
     permissions:
@@ -47,15 +47,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: PowerTrace-win-x64-preview
+          name: PowerTrace-win-x64-rc2
           path: portable
-      - name: Publish verified RC 1 as a prerelease
+      - name: Publish verified RC 2 as a prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "PowerTrace-RC1-win-x64.zip"
+          $zip = "PowerTrace-RC2-win-x64.zip"
           if (!(Test-Path portable/PowerTrace.exe)) { throw "Missing portable application" }
           [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path portable).Path, (Join-Path $PWD $zip))
           "$((Get-FileHash $zip -Algorithm SHA256).Hash)  $zip" | Set-Content "$zip.sha256" -Encoding ascii
-          gh release create v1.0.0-rc.1 $zip "$zip.sha256" --target "$env:GITHUB_SHA" --prerelease --title "PowerTrace 1.0 RC 1" --notes-file docs/RC1.md
+          gh release create v1.0.0-rc.2 $zip "$zip.sha256" --target "$env:GITHUB_SHA" --prerelease --title "PowerTrace 1.0 RC 2" --notes-file docs/RC2.md
