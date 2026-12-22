@@ -86,10 +86,13 @@ internal sealed partial class Dashboard
         if(!weekly)return;
         var review=habits.Review();
         var days=habits.Week();
-        double longest=days.Max(d=>d.Battery);
+        double longest=days.Max(d=>d.Duration);
         if(days.All(d=>d.Duration==0))return;
         dayLinks.Visibility=reportNote.Visibility=Visibility.Visible;
-        reportNote.Text="柱高代表电池供电时长。"+(review!=null?"★ 标出建议回看的日期。":"")+"点击日期查看记录。"+(days.Any(d=>d.Duration==0)?"横线表示缺少连续记录。":"");
+        var legend=PowerLegend();
+        legend.Children.Add(Text("每日总时长（时:分）",13));
+        todayGraph.Children.Add(legend);
+        reportNote.Text=(review!=null?"★ 标出建议回看的日期。":"")+"点击日期查看记录。"+(days.Any(d=>d.Duration==0)?"横线表示缺少连续记录。":"");
         reportNote.Margin=new Thickness(0,8,0,0);
         foreach(var day in days)
         {
@@ -100,7 +103,8 @@ internal sealed partial class Dashboard
             item.Padding=new Thickness(1,5,1,5);
             item.Margin=new Thickness(2,0,2,0);
             item.IsEnabled=valid;
-            string label=!valid?"—":day.Battery==0?"接电":day.Battery<60?"<1 分":$"{day.Battery/60:0} 分";
+            string label=!valid?"—":day.Duration<60?"<1 分":day.Duration<3600?
+                $"{(int)(day.Duration/60)} 分":$"{(int)(day.Duration/3600)}:{(int)(day.Duration/60)%60:00}";
             string details=valid?day.Description:"缺少连续记录";
             if(highlight)details="建议回看。"+review?.Message+details;
             item.ToolTip=details;
@@ -108,13 +112,7 @@ internal sealed partial class Dashboard
             var content=new StackPanel();
             var top=Text(label,12,true);
             top.HorizontalAlignment=HorizontalAlignment.Center;
-            var rail=new Grid{Height=70,Width=14};
-            var fill=new Border{VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(7),
-                Height=day.Battery<=0?0:Math.Max(2,day.Battery/longest*70)};
-            if(SystemParameters.HighContrast)fill.Background=SystemColors.ControlTextBrush;
-            else if(highlight)fill.Background=new SolidColorBrush(Color.FromRgb(205,120,20));
-            else fill.SetResourceReference(Border.BackgroundProperty,"BatteryInk");
-            rail.Children.Add(fill);
+            var rail=WeekBar(day.Plugged,day.Battery,longest);
             var date=Text((highlight?"★ ":"")+day.Date.ToString("MM/dd",System.Globalization.CultureInfo.InvariantCulture),12);
             date.Margin=new Thickness(0,4,0,0);
             date.HorizontalAlignment=HorizontalAlignment.Center;
@@ -124,6 +122,30 @@ internal sealed partial class Dashboard
             item.Content=content;
             dayLinks.Children.Add(item);
         }
+    }
+
+    internal static Grid WeekBar(double plugged,double battery,double longest)
+    {
+        var rail=new Grid{Height=88,Width=20};
+        double total=plugged+battery;
+        if(total<=0||longest<=0)return rail;
+        var stack=new StackPanel{VerticalAlignment=VerticalAlignment.Bottom};
+        double height=Math.Clamp(rail.Height*total/longest,2,rail.Height);
+        double batteryHeight=battery/total*height;
+        if(battery>0&&plugged>0)batteryHeight=Math.Clamp(batteryHeight,1,height-1);
+        void Segment(bool ac,double size)
+        {
+            if(size<=0)return;
+            var fill=Bar(ac);
+            fill.Height=size;
+            if(battery>0&&plugged>0)
+                fill.CornerRadius=ac?new CornerRadius(0,0,6,6):new CornerRadius(6,6,0,0);
+            stack.Children.Add(fill);
+        }
+        Segment(false,batteryHeight);
+        Segment(true,height-batteryHeight);
+        rail.Children.Add(stack);
+        return rail;
     }
 
     private void OpenReportDay(DateTime date)

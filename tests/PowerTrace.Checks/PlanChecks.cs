@@ -22,6 +22,15 @@ internal static class PlanChecks
         check(mobile.Details.Contains("90%")&&sparse.Details.Contains("6 小时"),"recommendation evidence and fallback");
         check(Dashboard.SnapCharge(new[]{40,50,60,70},69,70,true)==60&&
             Dashboard.SnapCharge(new[]{60,70,80,90},72,70,false)==80,"drag snaps to legal hardware values");
+        string Coverage(double n)=>new ChargeEffects{Limited=n,Known=10000}.Summary();
+        check(Coverage(0).Contains("暂无限充")&&Coverage(1).Contains("不足 1%")&&Coverage(99).Contains("不足 1%")&&
+            Coverage(100).Contains("（1%）")&&Coverage(9999).Contains("超过 99%")&&Coverage(10000).Contains("（100%）"),
+            "charge coverage preserves nonzero and incomplete readings");
+        double[] Bars(int ac,int dc)=>Dashboard.WeekBar(ac,dc,100).Children.OfType<System.Windows.Controls.StackPanel>()
+            .SelectMany(x=>x.Children.OfType<System.Windows.Controls.Border>()).Select(x=>x.Height).ToArray();
+        check(Bars(100,0).Single()==88&&Bars(0,50).Single()==44&&Bars(0,0).Length==0&&Bars(1,0).Single()>0,
+            "weekly chart scales plugged-only and battery-only days and leaves missing days empty");
+        check(Bars(75,25).SequenceEqual(new double[]{22,66}),"weekly mixed stack preserves total and split");
         var effect=new ChargeEffects();
         Sample Point(int t)=>new(at.AddSeconds(t),t,true,95,true,4,5,false);
         for(int i=0;i<120;i+=30)effect.Observe(Point(i),Point(i+30),80);

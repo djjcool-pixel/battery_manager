@@ -36,15 +36,9 @@ internal sealed partial class Dashboard
             Row("今天",pair.Today,true);Row($"过去 {pair.Days} 天",pair.Typical,false);
         }
         var hours=data.Timeline;
-        var legend=new WrapPanel();
-        void Key(bool ac,string title)
-        {
-            var square=Bar(ac);square.Width=square.Height=10;square.Margin=new Thickness(0,0,5,8);
-            legend.Children.Add(square);legend.Children.Add(Text(title+"    ",13));
-        }
-        Key(true,"接电");Key(false,"用电池");
         var from=hours.FirstOrDefault(h=>h.First.HasValue).First;
         var to=hours.LastOrDefault(h=>h.Last.HasValue).Last;
+        var legend=PowerLegend();
         legend.Children.Add(Text("每小时记录时长"+(from.HasValue&&to.HasValue?$"    ·    电量 {from}% → {to}%":""),13));
         todayGraph.Children.Add(legend);
         var plot=new Grid{Margin=new Thickness(0,6,0,6)};
@@ -63,6 +57,18 @@ internal sealed partial class Dashboard
         var chart=HourGrid(hours,DateTime.Now.Hour);
         chart.Margin=new Thickness(46,0,0,0);
         plot.Children.Add(chart);todayGraph.Children.Add(plot);
+    }
+
+    private static WrapPanel PowerLegend()
+    {
+        var legend=new WrapPanel();
+        void Key(bool ac,string title)
+        {
+            var square=Bar(ac);square.Width=square.Height=10;square.Margin=new Thickness(0,0,5,8);
+            legend.Children.Add(square);legend.Children.Add(Text(title+"    ",13));
+        }
+        Key(true,"接电");Key(false,"用电池");
+        return legend;
     }
 
     private static Border Bar(bool ac)

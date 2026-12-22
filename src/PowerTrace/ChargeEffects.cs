@@ -42,7 +42,9 @@ internal sealed class ChargeEffects
         if(Known==0)return "暂无连续的接电和电量记录。接电使用时会自动统计。";
         string high=$"接电 {Time(Known)}，其中电量在 90% 及以上 {Time(High)}。";
         if(Limited==0)return high+" 暂无限充区间记录。";
-        string coverage=$"限充记录覆盖 {Time(Limited)}（{Limited/Known:P0}）。";
+        double ratio=Limited/Known;
+        string share=ratio<.01?"不足 1%":ratio>.99&&ratio<1?"超过 99%":$"{ratio*100:0}%";
+        string coverage=$"限充记录覆盖 {Time(Limited)}（{share}）。";
         return high+" "+coverage+" "+(Verified<120?"功率记录还不足以判断持续超限充电。":
             $"可核对的 {Time(Verified)}内，"+(Episodes==0?"未观察到持续超限充电。":$"有 {Episodes} 次持续超限充电，共 {Time(Above)}，建议重新读取策略。"));
     }
